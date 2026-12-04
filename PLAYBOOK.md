@@ -28,6 +28,44 @@ Nuke (artist PC)
 
 Repo and live serve root: `/home/radhakrishnan/ComfyUI-Setup/ComfyNuke`. Remote: `https://github.com/Krish-701/ComfyNuke`, branch `main`.
 
+### Network
+
+Two networks. Artists only ever talk to one address: `192.168.91.11:8600`.
+
+```
+PRODUCTION NETWORK                         UBUNTU GPU NETWORK (192.168.91.x, one connection)
+(artist PCs, Nuke only, e.g. 172.31.x.x)
+                                           ┌──────────────────────────────────────────────┐
+  Nuke ──HTTP──────────────────────────────► 192.168.91.11  MAIN HUB                       │
+                                           │   :8600  ComfyNuke hub (this repo)            │
+                                           │          IP allow-list · project codes ·      │
+                                           │          queue · usage log · admin            │
+                                           │   :8166  ComfyUI (Edit Image)                 │
+                                           │   :8177  ComfyUI (Image Gen, Description)     │
+                                           │   :8188  ComfyUI (default /comfyui)           │
+                                           │      │                                        │
+                                           │      ├──► 192.168.91.12  ComfyUI :8166        │
+                                           │      │    Hi-res, Ref Hi-res, Outpaint,       │
+                                           │      │    DepthCrafter, Alpha Mate, upscalers │
+                                           │      └──► 192.168.91.13  ComfyUI :8166        │
+                                           │           INI Character Remove               │
+                                           └──────────────────────────────────────────────┘
+```
+
+| Machine | Network | Runs | Who talks to it |
+|---------|---------|------|-----------------|
+| Artist PCs | Production | Nuke only | → `192.168.91.11:8600` only |
+| `192.168.91.11` | Ubuntu | Hub `:8600` + ComfyUI `:8166/:8177/:8188` | Artists (`:8600`), admins (`/admin`) |
+| `192.168.91.12` | Ubuntu | ComfyUI `:8166` only | The hub on `.11` |
+| `192.168.91.13` | Ubuntu | ComfyUI `:8166` only | The hub on `.11` |
+
+What follows from this:
+
+- **`.11:8600` is the single front door.** If it is down, no artist can run anything. It restarts in about 1 s and running jobs survive that (§1.2).
+- **`.12` and `.13` are GPU workers, not hubs.** Never point Nuke, `studio_config.json`, or `code_base_url` at them. Old docs and a few code defaults still say `192.168.91.13:8600`; that is the old hub address and is wrong today.
+- **Artists must not reach ComfyUI directly.** The production network can route to `192.168.91.x`, so firewall ComfyUI on `.12`/`.13` to accept `:8166` only from `192.168.91.11` (e.g. `ufw allow from 192.168.91.11 to any port 8166` then `ufw deny 8166`). Otherwise a browser on an artist PC skips the IP gate, project codes, queue, and logs.
+- **Adding a GPU machine:** install ComfyUI on it, allow `:8166` from `.11` only, add it in Admin → Workflow servers (id like `8166-14`), then route workflows to it after `tools/check_workflows.py --live` passes.
+
 ---
 
 ## 1. Production rules
@@ -242,3 +280,39 @@ Rollback: `git checkout <previous-commit> -- <files>` in the live tree (plus a r
 - That an open Nuke has your change before the artist runs the one-liner.
 - That a workflow edit is safe on the GPU side. It is safe for running jobs, but the next job uses the new graph immediately. Run `--live` first.
 - Node IDs from older docs. Read the JSON.
+
+---
+
+## 12. Change log
+
+### 2026-12-04
+
+**Problem fixed: updating Pix-Edit stopped artists' running jobs.**
+Before, the hub had one version number for everything. Editing a workflow, a route, or pressing Save in Admin → Workflow servers changed it. The hub then cancelled every running job and showed "Reload the script".
+Now (commit `aa3876b`):
+- The hub has two version numbers. `version` (all files) only tells artist caches what to download. `code_version` (`GET /code-version`, Nuke `.py` files only) is the only one that asks for a reload.
+- Workflow and route edits need no reload at all.
+- A job ComfyUI already accepted is never stopped by an update.
+- A job waiting in the hub line is still sent after a code update (its ticket remembers the build it joined with).
+- Nuke checks for updates only when the artist clicks a new job while idle, before anything is uploaded.
+- Restarting `:8600` takes about 1 s. Running jobs keep polling and finish.
+- Tested on a staging hub (:8601, fake ComfyUI): 11/11. Nuke-side simulation: 6/6. Released live when all queues were idle.
+
+**Added: Video and Image menus** (commit `ab51c1f`, live since Nov 12, committed now)
+- Pix-Edit → Video: DepthCrafter Depth, Video Alpha Mate, **INI Character Remove** (movie + required clean plate, runs on `.13`).
+- Pix-Edit → Image: Upscale Creative, IMI Upscale.
+- Video graphs moved from `Workflows/Comp/` to `Workflows/Video/`. Old paths still download.
+
+**Added: release check** `tools/check_workflows.py`
+- Checks that the two download lists match, every graph is API format, has a route and is listed for the admin page.
+- `--live` asks each routed ComfyUI whether it has every node the graph needs. It already caught that INI Character Remove would fail on `.12` (9 missing nodes).
+
+**Added: this playbook** (rewritten), including the network map in §0 and the add-a-tool checklist in §7.
+
+**Known open items**
+- `192.168.91.13:8166` was down at 15:33 IST, so INI Character Remove cannot run until it is back.
+- `.11:8177` (Image Gen, Image Description) and `.11:8188` were down.
+- Image to Video has no route (falls to `.11:8188`). Only `.13` has all its nodes. Left as is by decision.
+- Some code defaults still say `192.168.91.13:8600` as the hub (harmless today because bootstrap sets `.11`). To be changed to `.11`.
+- `.12`/`.13` firewall: allow `:8166` from `.11` only (§0). Not checked yet.
+- Commits `ab51c1f` and `aa3876b` are on the hub but not pushed to GitHub (no login on the hub).
