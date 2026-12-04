@@ -1,0 +1,144 @@
+{
+  "1": {
+    "inputs": {
+      "seed": 524306975577891,
+      "max_res_dimension": 1024,
+      "window_size": 20,
+      "time_step_size": 10,
+      "decode_chunk_size": 4,
+      "offload_pipe_to_cpu_on_finish": true,
+      "use_xformers": "auto",
+      "images": [
+        "11",
+        0
+      ]
+    },
+    "class_type": "NormalCrafterNode",
+    "_meta": {
+      "title": "NormalCrafter (Process Video)",
+      "cnr_id": "comfyui-workflow-encrypt",
+      "ver": "5ec45fdac73d8bd6d732af76bbe81c94413b3e36"
+    }
+  },
+  "3": {
+    "inputs": {
+      "video": "inirm_20261130_113448_0703b76d_00001.mp4",
+      "force_rate": 0,
+      "custom_width": 0,
+      "custom_height": 0,
+      "frame_load_cap": 0,
+      "skip_first_frames": 0,
+      "select_every_nth": 1,
+      "format": "AnimateDiff"
+    },
+    "class_type": "VHS_LoadVideo",
+    "_meta": {
+      "title": "Load Video (Upload) 🎥🅥🅗🅢",
+      "cnr_id": "comfyui-workflow-encrypt",
+      "ver": "5ec45fdac73d8bd6d732af76bbe81c94413b3e36"
+    }
+  },
+  "4": {
+    "inputs": {
+      "frame_rate": [
+        "5",
+        0
+      ],
+      "loop_count": 0,
+      "filename_prefix": "Normapass",
+      "format": "video/h264-mp4",
+      "pix_fmt": "yuv420p",
+      "crf": 12,
+      "save_metadata": true,
+      "trim_to_audio": false,
+      "pingpong": false,
+      "save_output": true,
+      "images": [
+        "7",
+        0
+      ]
+    },
+    "class_type": "VHS_VideoCombine",
+    "_meta": {
+      "title": "Video Combine 🎥🅥🅗🅢",
+      "cnr_id": "comfyui-workflow-encrypt",
+      "ver": "5ec45fdac73d8bd6d732af76bbe81c94413b3e36"
+    }
+  },
+  "5": {
+    "inputs": {
+      "video_info": [
+        "3",
+        3
+      ]
+    },
+    "class_type": "VHS_VideoInfo",
+    "_meta": {
+      "title": "Video Info 🎥🅥🅗🅢",
+      "cnr_id": "comfyui-workflow-encrypt",
+      "ver": "5ec45fdac73d8bd6d732af76bbe81c94413b3e36"
+    }
+  },
+  "7": {
+    "inputs": {
+      "width": [
+        "5",
+        3
+      ],
+      "height": [
+        "5",
+        4
+      ],
+      "upscale_method": "nearest-exact",
+      "keep_proportion": "stretch",
+      "pad_color": "0, 0, 0",
+      "crop_position": "center",
+      "divisible_by": 2,
+      "device": "gpu",
+      "image": [
+        "12",
+        0
+      ]
+    },
+    "class_type": "ImageResizeKJv2",
+    "_meta": {
+      "title": "Resize Image v2",
+      "cnr_id": "comfyui-kjnodes",
+      "ver": "1.4.7"
+    }
+  },
+  "11": {
+    "inputs": {
+      "upscale_method": "nearest-exact",
+      "megapixels": 1.5,
+      "resolution_steps": 1,
+      "image": [
+        "3",
+        0
+      ]
+    },
+    "class_type": "ImageScaleToTotalPixels",
+    "_meta": {
+      "title": "Scale Image to Total Pixels",
+      "cnr_id": "comfy-core",
+      "ver": "0.46.3"
+    }
+  },
+  "12": {
+    "inputs": {
+      "scale": 1.5,
+      "quality": "ULTRA",
+      "deblur": "OFF",
+      "images": [
+        "1",
+        0
+      ]
+    },
+    "class_type": "RTXVideoSuperResolution",
+    "_meta": {
+      "title": "RTX Video Super Resolution",
+      "cnr_id": "comfyui-workflow-encrypt",
+      "ver": "5ec45fdac73d8bd6d732af76bbe81c94413b3e36"
+    }
+  }
+}

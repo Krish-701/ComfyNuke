@@ -46,7 +46,8 @@ PRODUCTION NETWORK                         UBUNTU GPU NETWORK (192.168.91.x, one
                                            │      │                                        │
                                            │      ├──► 192.168.91.12  ComfyUI :8166        │
                                            │      │    Hi-res, Ref Hi-res, Outpaint,       │
-                                           │      │    DepthCrafter, Alpha Mate, upscalers │
+                                           │      │    DepthCrafter, Alpha Mate, Normal    │
+                                           │      │    Pass, upscalers                     │
                                            │      └──► 192.168.91.13  ComfyUI :8166        │
                                            │           INI Character Remove               │
                                            └──────────────────────────────────────────────┘
@@ -84,6 +85,7 @@ What follows from this:
 5. Never invent node IDs. Read them from the API-format JSON (`class_type` plus input key).
 6. Nuke work stays on the main thread. Use `QTimer` polling (`_schedule_ms`, `_poll_comfy_tick`). No worker thread plus `executeInMainThread`. That crashed Nuke.
 7. Movies use `client.upload_video()`. `upload_image()` forces unknown extensions to `.png`.
+   **Upload limit: 500 MB per file, for every tool.** Nuke checks it before anything is sent (`video_too_large` in `client/comfy_client.py`, called from `schedule_comp_depth` and `upload_video`). The hub refuses any `/upload/image` over the limit with `413` before reading the body (`MAX_UPLOAD_MB` in `server/serve_code.py`). Change both constants together.
 8. A route only says where a job goes. Check that the box has every custom node (`tools/check_workflows.py --live`) before artists see the menu.
 9. Do not tick a workflow in Project maintenance unless a human asks.
 10. Do not `kill -9` ComfyUI or CUDA processes. Use SIGTERM only. Do not restart ComfyUI because the code server changed. Do not start `:8188` with `start-comfyui-production.sh` (it can SIGTERM `:8177`).
@@ -130,7 +132,7 @@ Artist side: `~/.comfynuke/cache/` (code and graphs), `~/.comfynuke/project_code
 | `8166` | 127.0.0.1:8166 | Edit Image v08 (WAS Node Suite) |
 | `8177` | 127.0.0.1:8177 | Image Gen, Image Description. **Down on 2026-12-04** |
 | `main` | 127.0.0.1:8188 | Default `/comfyui`. **Down on 2026-12-04** |
-| `8166-12` | 192.168.91.12:8166 | Hi-res, Ref Hi-res, Outpaint, DepthCrafter, Alpha Mate, both upscalers |
+| `8166-12` | 192.168.91.12:8166 | Hi-res, Ref Hi-res, Outpaint, DepthCrafter, Alpha Mate, Normal Pass, both upscalers |
 | `8166-13` | 192.168.91.13:8166 | INI Character Remove (H3Relay and RIFE nodes). The only box that has every node MiniMax I2V uses |
 
 ---
@@ -161,6 +163,7 @@ Built in `register_menu()` (`nuke/ComfyEdit.py`). Node-ID constants are near the
 | Video → DepthCrafter Depth | `Workflows/Video/DepthCrafter_Depth_V02.json` | 8166-12 | VHS_LoadVideo 3 | SaveVideo 30 | `schedule_comp_depth` | `nuke-comp` | Comp Depth |
 | Video → Video Alpha Mate | `Workflows/Video/LTX_2.5_Alpha_Mate_V02.json` | 8166-12 | VHS_LoadVideo 9133 | SaveVideo 9112 | `schedule_comp_depth` | `nuke-alpha` | Video Alpha Mate |
 | Video → INI Character Remove | `Workflows/Video/INI-Character-Remove_v01.json` | 8166-13 | VHS_LoadVideo 42, clean plate LoadImage 11 (required), LazySwitchKJ 53 = true | VHS_VideoCombine 58 | `schedule_comp_depth(ref_*)` | `nuke-inirm` | INI Character Remove |
+| Video → Normal Pass | `Workflows/Video/Normal_Pass_v01.json` | 8166-12 | VHS_LoadVideo 3 (NormalCrafter; output matches source size and fps) | VHS_VideoCombine 4 | `schedule_comp_depth` | `nuke-normal` | Normal Pass |
 | Image → Upscale Creative | `Workflows/Images/Image_upscale_Creative_V01.json` | 8166-12 | LoadImage 38 | SaveImage 39 | `schedule_image_upscale_creative` | `nuke-upscale` | Image Upscale Creative |
 | Image → IMI Upscale | `Workflows/Images/Image_IMI_Upscale_V01.json` | 8166-12 | LoadImage 129 | SaveImage 131 | `schedule_image_upscale_creative` | `nuke-imi` | Image IMI Upscale |
 | Ping Server / Prompt Examples | — | — | — | — | — | — | — |
@@ -284,6 +287,20 @@ Rollback: `git checkout <previous-commit> -- <files>` in the live tree (plus a r
 ---
 
 ## 12. Change log
+
+### 2026-12-04 (later)
+
+**Added: Pix-Edit → Video → Normal Pass** (`Workflows/Video/Normal_Pass_v01.json`, runs on `.12:8166`)
+- Select a movie Read. It uploads to VHS_LoadVideo **3**. The normal pass from VHS_VideoCombine **4** comes back as a new Read with the same size and fps as the source.
+- Uses the shared movie path (`schedule_comp_depth`), the hub queue, project codes, and the usage log name "Normal Pass".
+- `--live` check: every node exists on `.12`.
+
+**Added: 500 MB upload limit for every movie tool**
+- Nuke stops before uploading and tells the artist the file size and the limit.
+- The hub also refuses anything over 500 MB (`413`), so an old script cannot send it.
+- Tested on a staging hub: 600 MB refused before it reached ComfyUI, 500 MB allowed, small files pass.
+
+**Artists:** run the one-liner once to get Normal Pass and the limit.
 
 ### 2026-12-04
 

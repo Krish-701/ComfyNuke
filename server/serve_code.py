@@ -178,6 +178,7 @@ SYNC_FILES = (
     "Workflows/Video/DepthCrafter_Depth_V02.json",
     "Workflows/Video/LTX_2.5_Alpha_Mate_V02.json",
     "Workflows/Video/INI-Character-Remove_v01.json",
+    "Workflows/Video/Normal_Pass_v01.json",
     "Workflows/Images/Image_upscale_Creative_V01.json",
     "Workflows/Images/Image_IMI_Upscale_V01.json",
     "studio_config.json",
@@ -272,6 +273,11 @@ def build_manifest(root: Path) -> Dict[str, Any]:
         "files": files,
     }
 
+
+# One limit for every upload through the hub (Nuke checks 500 MB first).
+# The multipart wrapper adds a few KB, so allow 1 MB of headroom.
+MAX_UPLOAD_MB = 500
+MAX_UPLOAD_BYTES = (MAX_UPLOAD_MB + 1) * 1024 * 1024
 
 _CODE_VERSION_CACHE: Dict[str, Any] = {"at": 0.0, "version": ""}
 _RELOAD_SCRIPT_BODY = "Reload the script.\nPix-Edit was updated.\n"
@@ -1500,6 +1506,19 @@ class ComfyNukeHandler(SimpleHTTPRequestHandler):
         target = upstream.rstrip("/") + path + qs
 
         length = int(self.headers.get("Content-Length") or 0)
+        if method == "POST" and path.rstrip("/") == "/upload/image" and length > MAX_UPLOAD_BYTES:
+            # Refuse before reading the body. Close so the client stops sending.
+            self.close_connection = True
+            self._send_bytes(
+                (
+                    "Upload is %.0f MB. The Pix-Edit limit is %d MB per file.\n"
+                    "Make a smaller copy of the movie and try again.\n"
+                    % (length / (1024.0 * 1024.0), MAX_UPLOAD_MB)
+                ).encode("utf-8"),
+                "text/plain; charset=utf-8",
+                status=413,
+            )
+            return
         body = self.rfile.read(length) if length > 0 else None
 
         if method == "POST" and path.rstrip("/") == "/prompt":

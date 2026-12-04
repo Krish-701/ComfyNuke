@@ -34,6 +34,7 @@ KNOWN_WORKFLOWS = (
     "DepthCrafter_Depth_V02.json",
     "LTX_2.5_Alpha_Mate_V02.json",
     "INI-Character-Remove_v01.json",
+    "Normal_Pass_v01.json",
     "Image_upscale_Creative_V01.json",
     "Image_IMI_Upscale_V01.json",
 )

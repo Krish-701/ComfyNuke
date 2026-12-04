@@ -8,7 +8,7 @@ Nuke artists talk to a **secure Ubuntu hub** at `192.168.91.11`. They use HTTP o
 |------|------|
 | **8600** | Code server, admin, and the ComfyUI proxy artists actually call |
 | **8166 / 8177 / 8188** | ComfyUI on this hub. Artists do not point Nuke at these directly |
-| **192.168.91.12:8166** | Hi-res, Outpaint, DepthCrafter, Alpha Mate, upscalers (route id `8166-12`) |
+| **192.168.91.12:8166** | Hi-res, Outpaint, DepthCrafter, Alpha Mate, Normal Pass, upscalers (route id `8166-12`) |
 | **192.168.91.13:8166** | INI Character Remove (route id `8166-13`) |
 
 ## Artist — single paste (Nuke Script Editor)
@@ -17,7 +17,7 @@ Nuke artists talk to a **secure Ubuntu hub** at `192.168.91.11`. They use HTTP o
 exec(__import__('urllib.request').request.urlopen('http://192.168.91.11:8600/nuke/remote_bootstrap.py', timeout=60).read().decode('utf-8'))
 ```
 
-Menu: **Nuke → Pix-Edit** — Edit Image, Hi-res, Ref Hi-res, Image Gen, Image Outpaint, Image Description, Image to Video, **Video** (DepthCrafter Depth, Video Alpha Mate, INI Character Remove), **Image** (Upscale Creative, IMI Upscale), Ping Server, Prompt Examples.
+Menu: **Nuke → Pix-Edit** — Edit Image, Hi-res, Ref Hi-res, Image Gen, Image Outpaint, Image Description, Image to Video, **Video** (DepthCrafter Depth, Video Alpha Mate, INI Character Remove, Normal Pass), **Image** (Upscale Creative, IMI Upscale), Ping Server, Prompt Examples.
 
 ## Ubuntu hub
 
@@ -47,7 +47,7 @@ Also: [docs/MULTI_USER_UBUNTU.md](docs/MULTI_USER_UBUNTU.md) · [docs/STUDIO_OPE
 |------|----------------|
 | Edit Image | `Workflows/Edit_Image_v08.json` (plate `80`, mask `123`, prompt `109.value`) |
 | Image Gen | `Workflows/Image_generation_v01.json` |
-| Video | `Workflows/Video/` — DepthCrafter, Video Alpha Mate, INI Character Remove |
+| Video | `Workflows/Video/` — DepthCrafter, Video Alpha Mate, INI Character Remove, Normal Pass (movies up to 500 MB) |
 | Image | `Workflows/Images/` — Upscale Creative, IMI Upscale |
 
 Full table and the add-a-tool checklist: [PLAYBOOK.md](PLAYBOOK.md). Release check: `python3 tools/check_workflows.py --live`.

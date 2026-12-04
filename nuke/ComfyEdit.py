@@ -196,7 +196,12 @@ VIDEO_REMOVE_LOAD = "42"  # VHS_LoadVideo.video
 VIDEO_REMOVE_REF = "11"  # LoadImage.image — required clean plate
 VIDEO_REMOVE_SWITCH = "53"  # LazySwitchKJ.switch — true when the clean plate is sent
 VIDEO_REMOVE_SAVE = "58"  # VHS_VideoCombine.filename_prefix
+NORMAL_PASS_REL = "Workflows/Video/Normal_Pass_v01.json"
+NORMAL_PASS_WORKFLOW = os.path.join(REPO_ROOT, NORMAL_PASS_REL).replace("\\", "/")
+NORMAL_PASS_LOAD = "3"  # VHS_LoadVideo.video
+NORMAL_PASS_SAVE = "4"  # VHS_VideoCombine.filename_prefix
 _NESTED_WORKFLOW_DIRS = {
+    "Normal_Pass_v01.json": "Workflows/Video",
     "DepthCrafter_Depth_V02.json": "Workflows/Video",
     "LTX_2.5_Alpha_Mate_V02.json": "Workflows/Video",
     "Image_upscale_Creative_V01.json": "Workflows/Images",
@@ -6142,6 +6147,15 @@ def schedule_comp_depth(
         )
         return
 
+    try:
+        from comfy_client import video_too_large
+    except ImportError:
+        video_too_large = None
+    too_big = video_too_large(movie_path) if video_too_large else None
+    if too_big:
+        nuke.message("%s cannot start.\n\n%s" % (label, too_big))
+        return
+
     if _another_job_blocks():
         return
 
@@ -6297,7 +6311,7 @@ def show_comp_depth_panel():
             self.help_txt = nuke.Text_Knob(
                 "help_txt",
                 "",
-                "<b>Select a Read of a movie</b> (.mp4, .mov, .mkv, .webm, .avi).<br>"
+                "<b>Select a Read of a movie</b> (.mp4, .mov, .mkv, .webm, .avi), <b>500 MB max</b>.<br>"
                 "That file uploads to Load Video node <b>3</b>. "
                 "Save Video node <b>30</b> comes back as a new Read.<br>"
                 "Runs on <b>192.168.91.12:8166</b>. No prompt — depth only.",
@@ -6354,7 +6368,7 @@ def show_comp_alpha_panel():
             self.help_txt = nuke.Text_Knob(
                 "help_txt",
                 "",
-                "<b>Select a Read of a movie</b> (.mp4, .mov, .mkv, .webm, .avi).<br>"
+                "<b>Select a Read of a movie</b> (.mp4, .mov, .mkv, .webm, .avi), <b>500 MB max</b>.<br>"
                 "That file uploads to Load Video node <b>9133</b>. "
                 "Save Video node <b>9112</b> comes back as a new Read, "
                 "frame range <b>1</b> through the last frame.<br>"
@@ -6419,7 +6433,7 @@ def show_video_character_remove_panel():
             self.help_txt = nuke.Text_Knob(
                 "help_txt",
                 "",
-                "<b>Select a Read of a movie</b> (.mp4, .mov, .mkv, .webm, .avi).<br>"
+                "<b>Select a Read of a movie</b> (.mp4, .mov, .mkv, .webm, .avi), <b>500 MB max</b>.<br>"
                 "That file uploads to Load Video node <b>42</b>. "
                 "Save video node <b>58</b> comes back as a new Read.<br>"
                 "<b>Clean plate is required.</b> Pick the still with the person painted out. "
@@ -6469,6 +6483,69 @@ def show_video_character_remove_panel():
         ref_id=VIDEO_REMOVE_REF,
         ref_switch_id=VIDEO_REMOVE_SWITCH,
         ref_required=True,
+    )
+
+
+def show_normal_pass_panel():
+    """Pix-Edit > Video > Normal Pass. Movie in node 3, VHS_VideoCombine 4."""
+    if nuke is None:
+        raise RuntimeError("Must run inside Nuke")
+
+    import nukescripts  # type: ignore
+
+    class NormalPassPanel(nukescripts.PythonPanel):
+        def __init__(self):
+            nukescripts.PythonPanel.__init__(self, "Video — Normal Pass")
+            self.server = nuke.String_Knob("server", "Server")
+            self.workflow = nuke.File_Knob("workflow", "Workflow")
+            self.workflow.setValue(NORMAL_PASS_WORKFLOW)
+            self.server.setValue(
+                resolve_server_for_workflow(NORMAL_PASS_WORKFLOW, fallback=DEFAULT_SERVER)
+            )
+            self.out_dir = nuke.String_Knob("output_dir", "Output dir")
+            self.out_dir.setValue(DEFAULT_OUT)
+            self.project_code = nuke.String_Knob("project_code", "Project code")
+            self.project_code.setValue(_remembered_project_code())
+            self.help_txt = nuke.Text_Knob(
+                "help_txt",
+                "",
+                "<b>Select a Read of a movie</b> (.mp4, .mov, .mkv, .webm, .avi), "
+                "<b>500 MB max</b>.<br>"
+                "That file uploads to Load Video node <b>3</b>. "
+                "The normal pass (Video Combine node <b>4</b>) comes back as a new Read, "
+                "same size and frame rate as the source.<br>"
+                "Runs on <b>192.168.91.12:8166</b>.",
+            )
+            for k in (
+                self.server,
+                self.workflow,
+                self.project_code,
+                self.out_dir,
+                self.help_txt,
+            ):
+                self.addKnob(k)
+
+    sel = nuke.selectedNodes()
+    node = sel[0] if sel else None
+    p = NormalPassPanel()
+    if not p.showModalDialog():
+        _log("Normal Pass cancelled")
+        return
+    if node is None:
+        sel = nuke.selectedNodes()
+        node = sel[0] if sel else None
+    schedule_comp_depth(
+        node=node,
+        server=p.server.value().strip(),
+        workflow=p.workflow.value(),
+        output_dir=p.out_dir.value() or DEFAULT_OUT,
+        project_code=p.project_code.value(),
+        load_id=NORMAL_PASS_LOAD,
+        save_id=NORMAL_PASS_SAVE,
+        label="Normal Pass",
+        stamp_key="normal",
+        client_prefix="nuke-normal",
+        default_workflow=NORMAL_PASS_WORKFLOW,
     )
 
 
@@ -6756,6 +6833,7 @@ def register_menu():
     video.addCommand("DepthCrafter Depth...", show_comp_depth_panel)
     video.addCommand("Video Alpha Mate...", show_comp_alpha_panel)
     video.addCommand("INI Character Remove...", show_video_character_remove_panel)
+    video.addCommand("Normal Pass...", show_normal_pass_panel)
     images = m.addMenu("Image")
     images.addCommand("Image Upscale Creative...", show_image_upscale_creative_panel)
     images.addCommand("Image IMI Upscale...", show_image_imi_upscale_panel)

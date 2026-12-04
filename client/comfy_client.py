@@ -48,6 +48,27 @@ NODE_REF_PROMPT_V02 = "509"  # User-Prompt
 NODE_SEED = "242"  # Seed (rgthree) — may differ; auto-discovered
 NODE_SAVE = "121"
 
+# Largest movie a Pix-Edit job may upload. The hub enforces the same limit.
+MAX_VIDEO_UPLOAD_MB = 500
+MAX_VIDEO_UPLOAD_BYTES = MAX_VIDEO_UPLOAD_MB * 1024 * 1024
+
+
+def video_too_large(video_path: str) -> Optional[str]:
+    """Return an artist-facing message when the movie is over the limit."""
+    try:
+        size = os.path.getsize(video_path)
+    except OSError:
+        return None
+    if size <= MAX_VIDEO_UPLOAD_BYTES:
+        return None
+    return (
+        "This movie is %.0f MB. The upload limit is %d MB.\n\n"
+        "Make a smaller copy (shorter range, lower resolution, or more MP4 "
+        "compression) and select that Read.\n%s"
+        % (size / (1024.0 * 1024.0), MAX_VIDEO_UPLOAD_MB, video_path)
+    )
+
+
 _JOB_LOCK = threading.Lock()
 _JOB_BUSY = False
 
@@ -83,6 +104,8 @@ def _nuke_tool_from_filename(name: str) -> str:
         return "Video Alpha Mate"
     if "character_remove" in b or "ini_character" in b:
         return "INI Character Remove"
+    if "normal_pass" in b or "norma_pass" in b or "normalcrafter" in b:
+        return "Normal Pass"
     if "video" in b or "i2v" in b or "minimax" in b:
         return "Image to Video"
     return ""
@@ -729,6 +752,9 @@ class ComfyClient:
                 "Video upload needs a movie file (%s). Got: %s"
                 % (", ".join(sorted(allowed)), ext or "(no extension)")
             )
+        too_big = video_too_large(video_path)
+        if too_big:
+            raise ComfyError(too_big)
         mime = {
             ".mp4": "video/mp4",
             ".mov": "video/quicktime",

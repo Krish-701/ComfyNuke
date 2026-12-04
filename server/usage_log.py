@@ -214,6 +214,7 @@ CORE_NUKE_TOOLS = (
     "Comp Depth",
     "Video Alpha Mate",
     "INI Character Remove",
+    "Normal Pass",
     "Image Upscale Creative",
     "Image IMI Upscale",
 )
@@ -256,6 +257,8 @@ def nuke_tool_from_filename(name: str) -> str:
         return "Video Alpha Mate"
     if "character_remove" in b or "ini_character" in b:
         return "INI Character Remove"
+    if "normal_pass" in b or "norma_pass" in b or "normalcrafter" in b:
+        return "Normal Pass"
     if "video" in b or "i2v" in b or "minimax" in b:
         return "Image to Video"
     parts = [
@@ -296,6 +299,8 @@ def infer_nuke_tool(
         return "Video Alpha Mate"
     if "nuke-inirm" in blob or "character_remove" in blob:
         return "INI Character Remove"
+    if "nuke-normal" in blob or "normal_pass" in blob:
+        return "Normal Pass"
     if "nuke-comp" in blob or "depthcrafter" in blob:
         return "Comp Depth"
     if "nuke-i2v" in blob or "i2v" in blob:
