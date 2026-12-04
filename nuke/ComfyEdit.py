@@ -865,17 +865,17 @@ def _project_output_dir(base, code):
     return path
 
 
-# Frozen when this script was loaded. Bootstrap sets it before import.
-_LOADED_PACKAGE = (os.environ.get("COMFYNUKE_PACKAGE_VERSION") or "").strip()
+# Code build frozen when this script was loaded. Bootstrap sets it before import.
+# Only Nuke code changes it. Workflow and route edits on the hub do not.
+_LOADED_PACKAGE = (os.environ.get("COMFYNUKE_CODE_VERSION") or "").strip()
 
 _RELOAD_SCRIPT_MSG = "Reload the script.\nPix-Edit was updated."
-_RELOAD_NOTIFIED = False
 _VERSION_CHECKED_AT = 0.0
 _VERSION_CACHED = None
 
 
-def _server_package_version(timeout=3.0):
-    """Hub package id, or empty when the check cannot reach the hub."""
+def _server_code_version(timeout=1.5):
+    """Hub code build, or empty when the hub cannot be asked."""
     global _VERSION_CHECKED_AT, _VERSION_CACHED
     now = time.time()
     if _VERSION_CACHED is not None and (now - _VERSION_CHECKED_AT) < 5.0:
@@ -884,7 +884,7 @@ def _server_package_version(timeout=3.0):
     if not base:
         return ""
     req = urllib.request.Request(
-        base + "/version",
+        base + "/code-version",
         headers={"Cache-Control": "no-cache", "User-Agent": "ComfyNuke"},
     )
     try:
@@ -898,9 +898,7 @@ def _server_package_version(timeout=3.0):
                 pass
     except Exception as e:
         _log("script version check skipped: %s" % e)
-        _VERSION_CHECKED_AT = now
-        _VERSION_CACHED = ""
-        return ""
+        raw = ""
     line = (raw or "").strip().splitlines()
     ver = line[0].strip() if line else ""
     _VERSION_CHECKED_AT = now
@@ -909,14 +907,12 @@ def _server_package_version(timeout=3.0):
 
 
 def _script_is_current():
-    """False only when the hub answered and this loaded file is not that package."""
-    server_ver = _server_package_version(timeout=1.5)
-    if not server_ver:
-        return True
-    if _LOADED_PACKAGE and _LOADED_PACKAGE == server_ver:
+    """False only when the hub answered and this loaded code is older."""
+    server_ver = _server_code_version()
+    if not server_ver or (_LOADED_PACKAGE and _LOADED_PACKAGE == server_ver):
         return True
     _log(
-        "Pix-Edit package %s is not server %s — ask for a script reload"
+        "Pix-Edit code %s is not hub %s — reload the script"
         % (_LOADED_PACKAGE or "(not loaded)", server_ver)
     )
     return False
@@ -928,7 +924,7 @@ def _is_reload_error(text):
 
 
 def _pin_script_build(client):
-    """Send the id frozen at import, not a package id written into the env later."""
+    """Send the build frozen at import, not one written into the env later."""
     if client is None or not _LOADED_PACKAGE:
         return
     try:
@@ -958,7 +954,7 @@ def _leave_job_ticket(st):
 
 
 def _drop_local_job():
-    """Nuke stops showing the job. The ComfyUI process is left alone."""
+    """Forget a job that never reached ComfyUI and leave the hub line."""
     global _BG_JOB_ACTIVE, _POLL_STATE
     st = _POLL_STATE
     _POLL_STATE = None
@@ -966,51 +962,35 @@ def _drop_local_job():
     _leave_job_ticket(st)
 
 
-def _notify_reload(from_timer=False):
-    global _RELOAD_NOTIFIED
-    if from_timer:
-        if _RELOAD_NOTIFIED:
-            return
-        _RELOAD_NOTIFIED = True
-        _defer_nuke_message(_RELOAD_SCRIPT_MSG)
-        return
-    _RELOAD_NOTIFIED = True
-    if nuke is not None:
-        nuke.message(_RELOAD_SCRIPT_MSG)
-
-
-def _stop_if_pix_edit_updated(from_timer=False):
-    """Drop a job started on this loaded file when the hub script has changed."""
-    if _script_is_current():
-        return False
-    _drop_local_job()
-    _notify_reload(from_timer=from_timer)
-    return True
-
-
 def _another_job_blocks(as_error=False):
-    """True when this click must stop. An updated hub wins over 'already running'."""
-    if _stop_if_pix_edit_updated(from_timer=False):
-        return True
+    """True when this click must stop.
+
+    A running job is never touched. The update check only runs when this
+    Nuke is idle, so a hub update can only stop a job before it starts.
+    """
     busy = False
     try:
         ComfyClient, _err = _get_client()
         busy = bool(ComfyClient.is_busy())
     except Exception:
         busy = False
-    if not (_BG_JOB_ACTIVE or busy or _POLL_STATE is not None):
-        return False
-    text = "A Comfy job is already running in this Nuke session. Wait for it."
-    if as_error:
-        raise RuntimeError(text)
-    if nuke is not None:
-        nuke.message(text)
-    return True
+    if _BG_JOB_ACTIVE or busy or _POLL_STATE is not None:
+        text = "A Comfy job is already running in this Nuke session. Wait for it."
+        if as_error:
+            raise RuntimeError(text)
+        if nuke is not None:
+            nuke.message(text)
+        return True
+    return not _require_current_script()
 
 
 def _require_current_script():
-    """Stop the job when this Nuke is still running an older Pix-Edit script."""
-    return not _stop_if_pix_edit_updated(from_timer=False)
+    """Ask for a reload before a new job when the hub has newer code."""
+    if _script_is_current():
+        return True
+    if nuke is not None:
+        nuke.message(_RELOAD_SCRIPT_MSG)
+    return False
 
 
 def _apply_project_gate(workflow, output_dir, project_code=None):
@@ -3304,7 +3284,10 @@ def _release_gate_and_queue(st, use_ticket=True):
         low = text.lower()
         if _is_reload_error(text):
             _drop_local_job()
-            _notify_reload(from_timer=True)
+            _defer_nuke_message(
+                "This job was not sent. Pix-Edit was updated while it waited.\n"
+                "Reload the script, then run it again."
+            )
             return
         if use_ticket and ("409" in text or "429" in text or "not your turn" in low or "still busy" in low):
             if "not valid" in low:
@@ -3358,6 +3341,7 @@ def _poll_gate_tick():
                         getattr(client, "workflow_path", "") or ""
                     ),
                     "artist": socket.gethostname(),
+                    "build": _LOADED_PACKAGE,
                 },
                 timeout=8,
             )
@@ -3435,10 +3419,6 @@ def _poll_comfy_tick():
     st = _POLL_STATE
     if not st:
         return
-    # Hub script changed while this session still had the old file loaded.
-    # Stop showing that job. Do not open the note inside this callback.
-    if _stop_if_pix_edit_updated(from_timer=True):
-        return
     if st.get("phase") == "gate":
         _poll_gate_tick()
         return
@@ -3487,10 +3467,6 @@ def _poll_comfy_tick():
     status = entry.get("status") or {}
     if status.get("status_str") == "error":
         msgs = status.get("messages") or []
-        if _is_reload_error(msgs):
-            _drop_local_job()
-            _notify_reload(from_timer=True)
-            return
         _finish_job_err("Job failed: %s" % (msgs,))
         return
 

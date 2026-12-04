@@ -1,7 +1,7 @@
 # ComfyNuke playbook
 
 Read this before adding a Pix-Edit option or touching the hub.
-Written **2026-12-04** against `main` `cfe1492` plus the uncommitted Video/INI work that is already live on the hub (package `52876e96ccb4`).
+Written **2026-12-04**. Covers the Video/INI tools and the "updates never stop a running job" fix.
 
 If this file and the code disagree, the code and the workflow JSON on disk win. Fix this file in the same change.
 
@@ -33,8 +33,15 @@ Repo and live serve root: `/home/radhakrishnan/ComfyUI-Setup/ComfyNuke`. Remote:
 ## 1. Production rules
 
 1. **The hub serves this working tree as it is.** Saving a file under `nuke/`, `client/`, `Workflows/`, or `workflow_routes.json` reaches artists on their next request. There is no build step. Treat every save here as a deploy.
-2. **Any change to a synced file stops jobs in flight.** The package version is a hash of every `SYNC_FILES` entry (`build_manifest`). When it changes, `POST /prompt` from an older loaded script gets `400 Reload the script`, and `history_is_current` makes running polls end with that message. This includes **Admin → Workflow servers → Save**, because it rewrites `workflow_routes.json` and `studio_config.json`. Ship during a quiet window, or check that `/comfyui-r/<id>/queue` is empty on the affected boxes first.
-3. Stage work outside the live tree (a `git worktree` or branch checkout elsewhere), run §8, then bring it into this tree in one step.
+2. **Updates never stop a job that already started.** The hub tracks two ids in `/manifest.json`:
+   - `version` hashes every synced file. Artists' caches use it to know what to download.
+   - `code_version` (`GET /code-version`) hashes only the `.py` files. **Only this one asks artists to reload.**
+
+   Effects:
+   - Editing a workflow JSON, `workflow_routes.json`, or saving in Admin → Workflow servers needs **no reload**. Every job fetches the graph and route fresh.
+   - Editing `nuke/*.py` or `client/*.py` changes `code_version`. Jobs already in ComfyUI keep polling and get their Read. A job waiting in the hub line is still sent if it joined while its code was current (the ticket remembers the build). Only a **new click** on old code gets "Reload the script", before anything is uploaded.
+   - Restarting `:8600` loses the waiting line (in memory). Jobs already in ComfyUI keep polling and finish. Jobs still waiting join again by themselves.
+3. Stage work outside the live tree (`git worktree add /tmp/cn-stage -b <branch>`), run §8 there, then merge into this tree in one step.
 4. Artists only use HTTP. Jobs always go through `:8600/comfyui-r/<id>`. Never point Nuke at raw `:8166/:8177/:8188`. That skips the IP gate, project codes, queue, and logs.
 5. Never invent node IDs. Read them from the API-format JSON (`class_type` plus input key).
 6. Nuke work stays on the main thread. Use `QTimer` polling (`_schedule_ms`, `_poll_comfy_tick`). No worker thread plus `executeInMainThread`. That crashed Nuke.
@@ -76,9 +83,9 @@ Artist side: `~/.comfynuke/cache/` (code and graphs), `~/.comfynuke/project_code
     >> /tmp/comfynuke-code-8600.log 2>&1 &
   ```
 - Health: `curl -sS http://127.0.0.1:8600/health`. Version: `/version`. Admin: `http://192.168.91.11:8600/admin`.
-- **Restart only after editing hub Python** (`server/*.py`). Use SIGTERM on the pid from `ps -ef | grep serve_code.py`, then run the same command again. A restart clears the in-memory queue and the prompt→build map, so jobs in flight are stopped. Do it in a quiet window.
+- **Restart only after editing hub Python** (`server/*.py`). Use SIGTERM on the pid from `ps -ef | grep serve_code.py`, then run the same command again. Downtime is about 1 s. Nuke polls keep retrying, so running jobs survive. Jobs waiting in the line re-join.
 - `SYNC_FILES` is read at import. A new sync path is not in `/manifest.json` until the restart.
-- No restart is needed for `admin_ui.html`, `workflow_routes.json`, workflow JSON, `nuke/*.py`, or `client/*.py` (but see §1.2).
+- No restart is needed for `admin_ui.html`, `workflow_routes.json`, workflow JSON, `nuke/*.py`, or `client/*.py`.
 
 | Server id | URL | Has (checked 2026-12-04) |
 |-----------|-----|--------------------------|
@@ -96,7 +103,7 @@ Artist side: `~/.comfynuke/cache/` (code and graphs), `~/.comfynuke/project_code
 exec(__import__('urllib.request').request.urlopen('http://192.168.91.11:8600/nuke/remote_bootstrap.py', timeout=60).read().decode('utf-8'))
 ```
 
-Every workflow JSON is downloaded again on every launch. Code files are downloaded only when their hash differs. After any change, artists must run this line again. A running Nuke that sees a new package stops its job and shows "Reload the script."
+Every workflow JSON is downloaded again on every launch, and again before each job. Code files are downloaded only when their hash differs. After a **code** change (`nuke/*.py`, `client/*.py`), artists re-run this line. Their next click asks for it. A running job is never stopped. After a workflow or route change, they do nothing.
 
 ---
 
@@ -126,14 +133,14 @@ Known gap: Image to Video has no route, so it goes to `main` (`:8188`, down). Th
 
 ## 6. Job lifecycle (all tools)
 
-1. Panel → `schedule_*`. `_another_job_blocks()` allows one job per Nuke and stops first if the hub package changed.
+1. Panel → `schedule_*`. `_another_job_blocks()` allows one job per Nuke. When this Nuke is idle it also compares `/code-version` with the build it loaded, and asks for a reload before anything is sent.
 2. `resolve_server_for_workflow()` reads `GET /api/comfy-routes` (falls back to the cached `workflow_routes.json`) and returns `:8600/comfyui-r/<id>`.
 3. `_refresh_workflow_from_server()` pulls the graph. It tries `Workflows/Video`, `Workflows/Comp`, `Workflows/Images`, `Workflows`, then the root name. The hub's `resolve_workflow_file` resolves the same way, so a moved graph still loads.
 4. `_apply_project_gate()` asks `/projects/policy`, validates the code, remembers it for `PROJECT_CODE_STAY = 6` jobs, and sets `output_dir/<CODE>`.
 5. Export and upload: still → `write_visible_frame_png` / `export_frame_for_comfy` → `upload_image`. Movie Read (not `%`/`#` sequences) → `upload_video`.
 6. Copy the template, set input nodes, set the save node `filename_prefix`, set `client.id_save`.
-7. `_arm_comfy_job()` pins `client.script_build`. `_poll_gate_tick` joins `/comfy-queue/join` and waits until that server is free and this ticket is at the head.
-8. `queue_prompt` → hub checks build, then project code, then queue claim → ComfyUI. The hub records prompt_id → build.
+7. `_arm_comfy_job()` pins `client.script_build`. `_poll_gate_tick` joins `/comfy-queue/join` (sending its build) and waits until that server is free and this ticket is at the head.
+8. `queue_prompt` → hub checks build (current, or the ticket joined on a then-current build), then project code, then queue claim → ComfyUI. After this point nothing on the hub can stop the job.
 9. `_poll_comfy_tick` polls history every 2 s. The download prefers `id_save`. `_finish_job_ok` → `_create_result_read`. Movies get range 1..last (`_apply_video_read_range`, applied after `reload`).
 
 Timeouts by tool: Edit/Gen 600 s, Describe 300 s, Outpaint/Upscale 900 s, I2V 1800 s, Video tools 3600 s, plus up to 2 h waiting in line.
@@ -205,11 +212,12 @@ Then one real run in Nuke: re-run the one-liner, use the menu, confirm the Read 
 
 ## 9. Release
 
-1. Check the boxes you are about to touch are idle: `curl -s http://127.0.0.1:8600/comfyui-r/<id>/queue`.
-2. Bring the staged change into `/home/radhakrishnan/ComfyUI-Setup/ComfyNuke` in one step (`git pull` / `git merge`), not by editing files one at a time.
-3. If `server/*.py` changed, restart `:8600` (§3).
-4. Run the post-release checks in §8.
-5. Tell artists to re-run the one-liner.
+Releases can go out during production. No job that already started will be stopped.
+
+1. Bring the staged change into `/home/radhakrishnan/ComfyUI-Setup/ComfyNuke` in one step (`git merge --ff-only <branch>`), not by editing files one at a time.
+2. If `server/*.py` changed, restart `:8600` (§3).
+3. Run the post-release checks in §8.
+4. If `nuke/*.py` or `client/*.py` changed, tell artists to re-run the one-liner before their next job. Otherwise say nothing.
 6. Commit only the files the task touched, with a plain message. Push only when the user asks, using a token they give for that push.
 
 Rollback: `git checkout <previous-commit> -- <files>` in the live tree (plus a restart if `server/*.py` changed), then artists re-run the one-liner.
@@ -232,5 +240,5 @@ Rollback: `git checkout <previous-commit> -- <files>` in the live tree (plus a r
 - That a route means the box can run the graph. Run `--live`.
 - That systemd runs `:8600`. Check `ps`.
 - That an open Nuke has your change before the artist runs the one-liner.
-- That saving routes in the admin page is harmless. It changes the package and stops jobs in flight (§1.2).
+- That a workflow edit is safe on the GPU side. It is safe for running jobs, but the next job uses the new graph immediately. Run `--live` first.
 - Node IDs from older docs. Read the JSON.

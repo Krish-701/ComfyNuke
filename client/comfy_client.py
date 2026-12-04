@@ -363,16 +363,7 @@ class ComfyClient:
             raise ComfyError(f"Cannot reach ComfyUI at {self.server}: {e}") from e
 
     def _get_json(self, path: str, query: Optional[Dict[str, str]] = None) -> Any:
-        headers = None
-        if str(path or "").startswith("/history/"):
-            build = str(
-                getattr(self, "script_build", "")
-                or os.environ.get("COMFYNUKE_PACKAGE_VERSION")
-                or ""
-            ).strip()
-            if build:
-                headers = {"X-ComfyNuke-Build": build}
-        raw = self._request("GET", path, headers=headers, query=query, timeout=30)
+        raw = self._request("GET", path, query=query, timeout=30)
         return json.loads(raw.decode("utf-8"))
 
     def _post_json(
@@ -1161,7 +1152,7 @@ class ComfyClient:
         ticket = str(queue_ticket or "").strip()
         if ticket:
             hdrs["X-ComfyNuke-Ticket"] = ticket
-        build = str(getattr(self, "script_build", "") or os.environ.get("COMFYNUKE_PACKAGE_VERSION") or "").strip()
+        build = str(getattr(self, "script_build", "") or os.environ.get("COMFYNUKE_CODE_VERSION") or "").strip()
         if build:
             hdrs["X-ComfyNuke-Build"] = build
         result = self._post_json("/prompt", payload, headers=hdrs or None)

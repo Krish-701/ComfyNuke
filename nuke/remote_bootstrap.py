@@ -464,6 +464,7 @@ def bootstrap():
     os.environ["COMFYNUKE_SERVER"] = COMFY_SERVER
     os.environ["COMFYNUKE_CODE_BASE"] = CODE_BASE
     os.environ["COMFYNUKE_PACKAGE_VERSION"] = str(server_ver)
+    os.environ["COMFYNUKE_CODE_VERSION"] = str(server_manifest.get("code_version") or "")
 
     nuke_dir = os.path.join(cache, "nuke")
     client_dir = os.path.join(cache, "client")
@@ -503,7 +504,7 @@ def bootstrap():
     _log("    comp:  %s" % getattr(ComfyEdit, "COMP_DEPTH_WORKFLOW", ""))
     _log("    alpha: %s" % getattr(ComfyEdit, "COMP_ALPHA_WORKFLOW", ""))
     _log("  Menu: Nuke > Pix-Edit")
-    _log("    Edit Image | Hi-res | Ref Hi-res | Gen | Describe | I2V | Comp | Ping")
+    _log("    Edit | Hi-res | Ref Hi-res | Gen | Outpaint | Describe | I2V | Video | Image | Ping")
     _log("  Jobs share one ComfyUI queue on the Ubuntu GPU.")
     _log("=" * 56)
     return ComfyEdit

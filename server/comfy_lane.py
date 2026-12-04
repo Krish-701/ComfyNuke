@@ -30,7 +30,9 @@ class ComfyLane:
         self._busy_cache: Dict[str, Tuple[float, bool]] = {}
         self._hold_until: Dict[str, float] = {}
 
-    def join(self, server_id: str, artist: str = "", workflow: str = "") -> Dict[str, Any]:
+    def join(
+        self, server_id: str, artist: str = "", workflow: str = "", build: str = ""
+    ) -> Dict[str, Any]:
         sid = (server_id or "main").strip() or "main"
         now = time.time()
         ticket = uuid.uuid4().hex
@@ -42,6 +44,7 @@ class ComfyLane:
                 "server_id": sid,
                 "artist": str(artist or "")[:80],
                 "workflow": str(workflow or "")[:180],
+                "build": str(build or "")[:40],
                 "created": now,
                 "seen": now,
                 "state": "waiting",
@@ -86,6 +89,15 @@ class ComfyLane:
                 "queue_size": len(order),
                 "server_id": sid,
             }
+
+    def ticket_build(self, server_id: str, ticket: str) -> str:
+        """Code build the ticket joined with, or empty when unknown."""
+        sid = (server_id or "main").strip() or "main"
+        with self._lock:
+            rec = self._find_locked(str(ticket or "").strip())
+            if not rec or rec.get("server_id") != sid:
+                return ""
+            return str(rec.get("build") or "")
 
     def leave(self, ticket: str) -> Dict[str, Any]:
         ticket = str(ticket or "").strip()

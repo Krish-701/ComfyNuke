@@ -243,6 +243,14 @@ def build_manifest(root: Path) -> Dict[str, Any]:
     raw = "\n".join(fingerprint_parts).encode("utf-8")
     full = hashlib.sha256(raw).hexdigest()
     version = full[:12]
+    # Only Nuke code needs a script reload. Workflows and routes are fetched
+    # fresh for every job, so editing them must not stop anyone.
+    code_parts = [
+        "%s:%s" % (f["path"], f.get("sha256") or "missing")
+        for f in files
+        if str(f["path"]).endswith(".py")
+    ]
+    code_version = hashlib.sha256("\n".join(code_parts).encode("utf-8")).hexdigest()[:12]
     label = ""
     ver_file = root / "VERSION"
     if ver_file.is_file():
@@ -258,91 +266,31 @@ def build_manifest(root: Path) -> Dict[str, Any]:
     return {
         "name": "ComfyNuke",
         "version": version,
+        "code_version": code_version,
         "label": label or version,
         "generated_at": int(time.time()),
         "files": files,
     }
 
 
-_PKG_VERSION_CACHE: Dict[str, Any] = {"at": 0.0, "version": ""}
-
-
-def package_version(root: Path) -> str:
-    """Short hash of the artist sync set. Cached a few seconds."""
-    now = time.time()
-    cached = str(_PKG_VERSION_CACHE.get("version") or "")
-    if cached and now - float(_PKG_VERSION_CACHE.get("at") or 0) < 5:
-        return cached
-    try:
-        ver = str(build_manifest(root).get("version") or "")
-    except Exception:
-        ver = cached
-    if ver:
-        _PKG_VERSION_CACHE["at"] = now
-        _PKG_VERSION_CACHE["version"] = ver
-    return ver
-
-
-# prompt_id -> package hash accepted on POST /prompt.
-# Cleared when this process restarts. An old Nuke poll is not in here, or
-# its hash no longer matches, so history tells that session the job stopped.
-_PROMPT_BUILDS: Dict[str, str] = {}
-_PROMPT_BUILD_LOCK = threading.Lock()
-_PROMPT_BUILD_MAX = 4000
+_CODE_VERSION_CACHE: Dict[str, Any] = {"at": 0.0, "version": ""}
 _RELOAD_SCRIPT_BODY = "Reload the script.\nPix-Edit was updated.\n"
 
 
-def remember_accepted_prompt(prompt_id: str, build: str) -> None:
-    pid = (prompt_id or "").strip()
-    got = (build or "").strip()
-    if not pid or not got:
-        return
-    with _PROMPT_BUILD_LOCK:
-        _PROMPT_BUILDS.pop(pid, None)
-        _PROMPT_BUILDS[pid] = got
-        while len(_PROMPT_BUILDS) > _PROMPT_BUILD_MAX:
-            _PROMPT_BUILDS.pop(next(iter(_PROMPT_BUILDS)))
-
-
-def history_is_current(prompt_id: str, request_build: str, package: str) -> bool:
-    """True when a Nuke history poll may still follow the real ComfyUI job."""
-    if not package:
-        return True
-    pid = (prompt_id or "").strip()
-    req = (request_build or "").strip()
-    with _PROMPT_BUILD_LOCK:
-        stored = _PROMPT_BUILDS.get(pid, "")
-    if stored:
-        return stored == package
-    # This process did not accept the job (hub was restarted, or the script
-    # changed before the id was stored). Only the package loaded right now
-    # may keep watching it.
-    return bool(req) and req == package
-
-
-def history_prompt_id(path: str) -> str:
-    parts = (path or "").strip("/").split("/")
-    if len(parts) == 2 and parts[0] == "history" and parts[1]:
-        return parts[1]
-    return ""
-
-
-def stale_job_history(prompt_id: str) -> bytes:
-    """Body an already-open Nuke understands as a finished, failed job."""
-    payload = {
-        prompt_id: {
-            "outputs": {},
-            "status": {
-                "status_str": "error",
-                "completed": False,
-                "messages": [
-                    "Reload the script.",
-                    "Pix-Edit was updated.",
-                ],
-            },
-        }
-    }
-    return json.dumps(payload).encode("utf-8")
+def code_version(root: Path) -> str:
+    """Short hash of the Nuke code files only. Cached a few seconds."""
+    now = time.time()
+    cached = str(_CODE_VERSION_CACHE.get("version") or "")
+    if cached and now - float(_CODE_VERSION_CACHE.get("at") or 0) < 5:
+        return cached
+    try:
+        ver = str(build_manifest(root).get("code_version") or "")
+    except Exception:
+        ver = cached
+    if ver:
+        _CODE_VERSION_CACHE["at"] = now
+        _CODE_VERSION_CACHE["version"] = ver
+    return ver
 
 
 class ComfyNukeHandler(SimpleHTTPRequestHandler):
@@ -1441,21 +1389,21 @@ class ComfyNukeHandler(SimpleHTTPRequestHandler):
         except Exception:
             pass
 
-    def _script_build_ok(self) -> bool:
-        """True only when Nuke loaded the package that is on the hub right now."""
-        got = (self.headers.get("X-ComfyNuke-Build") or "").strip()
-        root = self._repo_root()
-        want = package_version(root)
-        if not want:
-            return True
-        return bool(got) and got == want
+    def _script_build_ok(self, server_id: str) -> bool:
+        """May this POST /prompt start a job?
 
-    def _nuke_history_poll(self) -> bool:
-        """History reads from Pix-Edit. The ComfyUI page uses a browser."""
-        ua = self.headers.get("User-Agent") or ""
-        if "Python-urllib" in ua or "ComfyNuke" in ua:
+        Yes when Nuke runs the current code, or when its queue ticket joined
+        the line while that code was current. Accepted jobs are never stopped.
+        """
+        got = (self.headers.get("X-ComfyNuke-Build") or "").strip()
+        want = code_version(self._repo_root())
+        if not want or (got and got == want):
             return True
-        return bool((self.headers.get("X-ComfyNuke-Build") or "").strip())
+        lane = getattr(self, "lane", None)
+        ticket = (self.headers.get("X-ComfyNuke-Ticket") or "").strip()
+        if lane is not None and got and ticket:
+            return lane.ticket_build(server_id, ticket) == got
+        return False
 
     def _queue_server_known(self, server_id: str) -> bool:
         sid = (server_id or "main").strip() or "main"
@@ -1501,6 +1449,13 @@ class ComfyNukeHandler(SimpleHTTPRequestHandler):
                 sid,
                 artist=str(data.get("artist") or ""),
                 workflow=str(data.get("workflow") or ""),
+                # Remember the build only when it is current, so a ticket
+                # proves "this job was clicked on up-to-date code".
+                build=(
+                    str(data.get("build") or "")
+                    if str(data.get("build") or "") == code_version(self._repo_root())
+                    else ""
+                ),
             )
         )
 
@@ -1548,7 +1503,7 @@ class ComfyNukeHandler(SimpleHTTPRequestHandler):
         body = self.rfile.read(length) if length > 0 else None
 
         if method == "POST" and path.rstrip("/") == "/prompt":
-            if not self._script_build_ok():
+            if not self._script_build_ok(sid):
                 # 400, not 409. A loaded Pix-Edit treats 409 as "still waiting
                 # on the line" and keeps the old job on screen.
                 self._send_bytes(
@@ -1576,21 +1531,6 @@ class ComfyNukeHandler(SimpleHTTPRequestHandler):
                     )
                     return
 
-        if method == "GET":
-            hist_id = history_prompt_id(path)
-            if hist_id and self._nuke_history_poll():
-                package = package_version(self._repo_root())
-                req_build = (self.headers.get("X-ComfyNuke-Build") or "").strip()
-                if package and not history_is_current(hist_id, req_build, package):
-                    body = stale_job_history(hist_id)
-                    sys.stderr.write(
-                        "[code-server] stopped stale Pix-Edit poll %s\n" % hist_id
-                    )
-                    self._send_bytes(
-                        body, "application/json; charset=utf-8", status=200
-                    )
-                    return
-
         headers = {}
         for k in ("Content-Type", "Accept", "User-Agent", "Authorization"):
             if self.headers.get(k):
@@ -1613,19 +1553,6 @@ class ComfyNukeHandler(SimpleHTTPRequestHandler):
                     body_out=data,
                     ident=ident,
                 )
-                if (
-                    method == "POST"
-                    and path.rstrip("/") == "/prompt"
-                    and int(status or 0) == 200
-                ):
-                    try:
-                        meta = json.loads(data.decode("utf-8"))
-                        remember_accepted_prompt(
-                            str(meta.get("prompt_id") or ""),
-                            (self.headers.get("X-ComfyNuke-Build") or "").strip(),
-                        )
-                    except Exception:
-                        pass
                 self.send_response(status)
                 self.send_header("Content-Type", ctype)
                 self.send_header("Content-Length", str(len(data)))
@@ -1792,6 +1719,7 @@ class ComfyNukeHandler(SimpleHTTPRequestHandler):
                 "Access check: GET /access/check\n"
                 "Manifest: GET /manifest.json\n"
                 "Version:  GET /version\n"
+                "Code:     GET /code-version (reload needed only when this changes)\n"
             ) % (ver, label, "ON" if acl_on else "OFF")
             self._send_bytes(body.encode("utf-8"), "text/plain; charset=utf-8")
             return
@@ -1821,6 +1749,11 @@ class ComfyNukeHandler(SimpleHTTPRequestHandler):
 
         # Artist code/workflow endpoints — IP gate when ACL enabled
         if not self._require_artist_ip():
+            return
+
+        if path_only == "/code-version":
+            ver = code_version(self._repo_root())
+            self._send_bytes(("%s\n" % ver).encode("utf-8"), "text/plain; charset=utf-8")
             return
 
         if path_only in ("/version", "/version.txt"):
