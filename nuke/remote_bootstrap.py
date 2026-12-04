@@ -61,8 +61,9 @@ _SYNC_FILES = (
     "Workflows/Image_outpaint_v01.json",
     "Workflows/Image_Description_v01.json",
     "Workflows/video_minimax_h3_i2v.json",
-    "Workflows/Comp/DepthCrafter_Depth_V02.json",
-    "Workflows/Comp/LTX_2.5_Alpha_Mate_V02.json",
+    "Workflows/Video/DepthCrafter_Depth_V02.json",
+    "Workflows/Video/LTX_2.5_Alpha_Mate_V02.json",
+    "Workflows/Video/INI-Character-Remove_v01.json",
     "Workflows/Images/Image_upscale_Creative_V01.json",
     "Workflows/Images/Image_IMI_Upscale_V01.json",
     "studio_config.json",  # optional
@@ -91,10 +92,11 @@ _ALWAYS_REFRESH = frozenset(
         "Workflows/Image_outpaint_v01.json",
         "Workflows/Image_Description_v01.json",
         "Workflows/video_minimax_h3_i2v.json",
-        "Workflows/Comp/DepthCrafter_Depth_V02.json",
-        "Workflows/Comp/LTX_2.5_Alpha_Mate_V02.json",
-    "Workflows/Images/Image_upscale_Creative_V01.json",
-    "Workflows/Images/Image_IMI_Upscale_V01.json",
+        "Workflows/Video/DepthCrafter_Depth_V02.json",
+        "Workflows/Video/LTX_2.5_Alpha_Mate_V02.json",
+        "Workflows/Video/INI-Character-Remove_v01.json",
+        "Workflows/Images/Image_upscale_Creative_V01.json",
+        "Workflows/Images/Image_IMI_Upscale_V01.json",
         "workflow_routes.json",
         "studio_config.json",
     ]
@@ -217,6 +219,56 @@ def _file_needs_update(cache, rel, server_entry):
         return True
 
 
+_WORKFLOW_FOLDERS = (
+    "Workflows/Video",
+    "Workflows/Comp",
+    "Workflows/Images",
+    "Workflows",
+)
+
+
+def _is_workflow_json(rel):
+    name = str(rel or "").replace("\\", "/").split("/")[-1].lower()
+    return name.endswith(".json") and name not in (
+        "studio_config.json",
+        "studio_config.example.json",
+        "workflow_routes.json",
+    )
+
+
+def _candidate_rels(rel):
+    """Current path, then the other workflow folders, then the file name."""
+    rel = str(rel or "").replace("\\", "/").lstrip("/")
+    out = []
+    if rel:
+        out.append(rel)
+    name = rel.split("/")[-1] if rel else ""
+    if name.lower().endswith(".json"):
+        for folder in _WORKFLOW_FOLDERS:
+            alt = "%s/%s" % (folder, name)
+            if alt not in out:
+                out.append(alt)
+        if name not in out:
+            out.append(name)
+    return out
+
+
+def _download_first(base_url, rel):
+    """Return (bytes, url) for the first folder that still has this file."""
+    errors = []
+    base = str(base_url or "").rstrip("/")
+    for cand in _candidate_rels(rel):
+        url = "%s/%s" % (base, cand)
+        try:
+            data = _http_get(url)
+            if data:
+                return data, url
+            errors.append("%s empty" % cand)
+        except Exception as e:
+            errors.append("%s: %s" % (cand, e))
+    return None, "; ".join(errors)
+
+
 def _sync_from_server(base_url, cache, server_manifest, force_all=False):
     """
     Download only files that are missing or stale vs server manifest.
@@ -245,43 +297,38 @@ def _sync_from_server(base_url, cache, server_manifest, force_all=False):
         optional = rel in _OPTIONAL or entry.get("optional") is True
         dest = os.path.join(cache, *rel.split("/"))
 
-        if entry.get("present") is False:
-            if optional:
-                missing_optional.append(rel)
-                continue
-            # Required but missing on server — error only if we don't already have it
-            if not os.path.isfile(dest):
-                raise RuntimeError(
-                    "Server is missing required file %s and no local copy exists." % rel
-                )
-            skipped.append(rel)
-            continue
-
         # Workflows: always pull from server (hash skip can leave Nuke on an
         # old graph if the artist skips re-bootstrap or cache was partial).
-        always = rel in _ALWAYS_REFRESH or rel.lower().endswith(".json") and (
-            "Edit_Image" in rel
-            or "Image_generation" in rel
-            or "Image_outpaint" in rel
-            or "image_description" in rel.lower()
-            or "video_" in rel
-            or rel.endswith("_i2v.json")
-            or "depthcrafter" in rel.lower()
+        always = rel in _ALWAYS_REFRESH or (
+            _is_workflow_json(rel)
             or "/comp/" in rel.lower()
+            or "/video/" in rel.lower()
             or "/images/" in rel.lower()
-            or "image_upscale" in rel.lower()
         )
+        if entry.get("present") is False and not always and not force_all:
+            if optional or _is_workflow_json(rel):
+                missing_optional.append(rel)
+                _log("not on the hub yet: %s — Pix-Edit still loads" % rel)
+                continue
+            if os.path.isfile(dest):
+                skipped.append(rel)
+                continue
+            raise RuntimeError(
+                "Server is missing required file %s and no local copy exists." % rel
+            )
+
         need = force_all or always or _file_needs_update(cache, rel, entry)
+        if entry.get("present") is False:
+            need = True
         if not need:
             skipped.append(rel)
             _log("up-to-date %s" % rel)
             continue
 
-        url = "%s/%s" % (base_url, rel.replace("\\", "/"))
         try:
-            data = _http_get(url)
+            data, url = _download_first(base_url, rel)
             if not data:
-                raise RuntimeError("empty response")
+                raise RuntimeError(url or "empty response")
             # Verify hash when server provided one (skip if always-refresh and
             # server hash is momentarily out of date vs disk — still write).
             expect = entry.get("sha256")
@@ -304,12 +351,21 @@ def _sync_from_server(base_url, cache, server_manifest, force_all=False):
             why = "forced workflow refresh" if always else "stale/missing"
             _log("updated %s (%s bytes) <- server [%s]" % (rel, len(data), why))
         except Exception as e:
-            if optional:
+            if optional or _is_workflow_json(rel):
                 missing_optional.append(rel)
-                _log("optional skip %s: %s" % (rel, e))
+                if os.path.isfile(dest):
+                    _log("kept local %s — hub copy unavailable (%s)" % (rel, e))
+                else:
+                    _log(
+                        "workflow not on the hub yet: %s — Pix-Edit still loads (%s)"
+                        % (rel, e)
+                    )
+            elif os.path.isfile(dest):
+                skipped.append(rel)
+                _log("kept local %s — download failed (%s)" % (rel, e))
             else:
                 raise RuntimeError(
-                    "Failed to download %s\n  url: %s\n  error: %s" % (rel, url, e)
+                    "Failed to download %s\n  error: %s" % (rel, e)
                 )
 
     return updated, skipped, missing_optional

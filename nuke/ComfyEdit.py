@@ -21,6 +21,7 @@ import os
 import socket
 import sys
 import tempfile
+import time
 import urllib.parse
 import urllib.request
 import uuid
@@ -173,11 +174,11 @@ IMAGE_OUTPAINT_LOAD = "13"
 IMAGE_OUTPAINT_PROMPT = "73"
 IMAGE_OUTPAINT_SAVE = "110"
 IMAGE_OUTPAINT_DEFAULT_PROMPT = "outpaint the image in red marked area"
-COMP_DEPTH_REL = "Workflows/Comp/DepthCrafter_Depth_V02.json"
+COMP_DEPTH_REL = "Workflows/Video/DepthCrafter_Depth_V02.json"
 COMP_DEPTH_WORKFLOW = os.path.join(REPO_ROOT, COMP_DEPTH_REL).replace("\\", "/")
 COMP_DEPTH_LOAD = "3"  # VHS_LoadVideo.video
 COMP_DEPTH_SAVE = "30"  # SaveVideo
-COMP_ALPHA_REL = "Workflows/Comp/LTX_2.5_Alpha_Mate_V02.json"
+COMP_ALPHA_REL = "Workflows/Video/LTX_2.5_Alpha_Mate_V02.json"
 COMP_ALPHA_WORKFLOW = os.path.join(REPO_ROOT, COMP_ALPHA_REL).replace("\\", "/")
 COMP_ALPHA_LOAD = "9133"  # VHS_LoadVideo.video (Comp-98.mp4)
 COMP_ALPHA_SAVE = "9112"  # SaveVideo
@@ -189,11 +190,18 @@ IMAGE_IMI_REL = "Workflows/Images/Image_IMI_Upscale_V01.json"
 IMAGE_IMI_WORKFLOW = os.path.join(REPO_ROOT, IMAGE_IMI_REL).replace("\\", "/")
 IMAGE_IMI_LOAD = "129"  # LoadImage
 IMAGE_IMI_SAVE = "131"  # SaveImage
+VIDEO_REMOVE_REL = "Workflows/Video/INI-Character-Remove_v01.json"
+VIDEO_REMOVE_WORKFLOW = os.path.join(REPO_ROOT, VIDEO_REMOVE_REL).replace("\\", "/")
+VIDEO_REMOVE_LOAD = "42"  # VHS_LoadVideo.video
+VIDEO_REMOVE_REF = "11"  # LoadImage.image — required clean plate
+VIDEO_REMOVE_SWITCH = "53"  # LazySwitchKJ.switch — true when the clean plate is sent
+VIDEO_REMOVE_SAVE = "58"  # VHS_VideoCombine.filename_prefix
 _NESTED_WORKFLOW_DIRS = {
-    "DepthCrafter_Depth_V02.json": "Workflows/Comp",
-    "LTX_2.5_Alpha_Mate_V02.json": "Workflows/Comp",
+    "DepthCrafter_Depth_V02.json": "Workflows/Video",
+    "LTX_2.5_Alpha_Mate_V02.json": "Workflows/Video",
     "Image_upscale_Creative_V01.json": "Workflows/Images",
     "Image_IMI_Upscale_V01.json": "Workflows/Images",
+    "INI-Character-Remove_v01.json": "Workflows/Video",
 }
 IMAGE_DESC_PROMPT_NODE = "4"
 IMAGE_DESC_LOAD_NODE = "5"
@@ -503,8 +511,8 @@ def _refresh_workflow_from_server(wf_path, timeout=60):
     )
     if not base:
         return wf_path
-    # Nested graphs (Workflows/Comp/...) must be requested by relative path.
-    # Flat Workflows/<name> and the old root URL stay as fallbacks.
+    # Ask for the current folder, then the older folders. A moved graph
+    # still downloads, and one missing file does not block the others.
     rels = []
     root_norm = str(REPO_ROOT).replace("\\", "/").rstrip("/")
     if norm.startswith(root_norm + "/"):
@@ -512,7 +520,8 @@ def _refresh_workflow_from_server(wf_path, timeout=60):
     nested = _NESTED_WORKFLOW_DIRS.get(rel)
     if nested:
         rels.append("%s/%s" % (nested, rel))
-    rels.append("Workflows/%s" % rel)
+    for folder in ("Workflows/Video", "Workflows/Comp", "Workflows/Images", "Workflows"):
+        rels.append("%s/%s" % (folder, rel))
     rels.append(rel)
     seen_rel = []
     for item in rels:
@@ -672,6 +681,7 @@ def _arm_comfy_job(client, workflow, extra, first_ms=2000):
     global _POLL_STATE
     import time as _time
 
+    _pin_script_build(client)
     run_timeout = float((extra or {}).get("timeout") or 600.0)
     state = dict(extra or {})
     state["client"] = client
@@ -859,10 +869,17 @@ def _project_output_dir(base, code):
 _LOADED_PACKAGE = (os.environ.get("COMFYNUKE_PACKAGE_VERSION") or "").strip()
 
 _RELOAD_SCRIPT_MSG = "Reload the script.\nPix-Edit was updated."
+_RELOAD_NOTIFIED = False
+_VERSION_CHECKED_AT = 0.0
+_VERSION_CACHED = None
 
 
-def _server_package_version():
+def _server_package_version(timeout=3.0):
     """Hub package id, or empty when the check cannot reach the hub."""
+    global _VERSION_CHECKED_AT, _VERSION_CACHED
+    now = time.time()
+    if _VERSION_CACHED is not None and (now - _VERSION_CHECKED_AT) < 5.0:
+        return _VERSION_CACHED
     base = (os.environ.get("COMFYNUKE_CODE_BASE") or _CODE_BASE or "").rstrip("/")
     if not base:
         return ""
@@ -871,7 +888,7 @@ def _server_package_version():
         headers={"Cache-Control": "no-cache", "User-Agent": "ComfyNuke"},
     )
     try:
-        resp = urllib.request.urlopen(req, timeout=8)
+        resp = urllib.request.urlopen(req, timeout=timeout)
         try:
             raw = resp.read().decode("utf-8", "replace")
         finally:
@@ -881,14 +898,19 @@ def _server_package_version():
                 pass
     except Exception as e:
         _log("script version check skipped: %s" % e)
+        _VERSION_CHECKED_AT = now
+        _VERSION_CACHED = ""
         return ""
     line = (raw or "").strip().splitlines()
-    return line[0].strip() if line else ""
+    ver = line[0].strip() if line else ""
+    _VERSION_CHECKED_AT = now
+    _VERSION_CACHED = ver
+    return ver
 
 
-def _require_current_script():
-    """Stop the job when this Nuke is still running an older Pix-Edit script."""
-    server_ver = _server_package_version()
+def _script_is_current():
+    """False only when the hub answered and this loaded file is not that package."""
+    server_ver = _server_package_version(timeout=1.5)
     if not server_ver:
         return True
     if _LOADED_PACKAGE and _LOADED_PACKAGE == server_ver:
@@ -897,9 +919,98 @@ def _require_current_script():
         "Pix-Edit package %s is not server %s — ask for a script reload"
         % (_LOADED_PACKAGE or "(not loaded)", server_ver)
     )
+    return False
+
+
+def _is_reload_error(text):
+    low = str(text or "").lower()
+    return "pix-edit was updated" in low or "reload the script" in low
+
+
+def _pin_script_build(client):
+    """Send the id frozen at import, not a package id written into the env later."""
+    if client is None or not _LOADED_PACKAGE:
+        return
+    try:
+        client.script_build = _LOADED_PACKAGE
+    except Exception:
+        pass
+
+
+def _leave_job_ticket(st):
+    if not st:
+        return
+    ticket = str(st.get("ticket") or "").strip()
+    client = st.get("client")
+    if not ticket or client is None:
+        return
+    base, _sid = _hub_lane_target(getattr(client, "server", "") or "")
+    if not base:
+        return
+    try:
+        _http_json(
+            base.rstrip("/") + "/comfy-queue/leave",
+            data={"ticket": ticket},
+            timeout=5,
+        )
+    except Exception as e:
+        _log("queue leave skipped: %s" % e)
+
+
+def _drop_local_job():
+    """Nuke stops showing the job. The ComfyUI process is left alone."""
+    global _BG_JOB_ACTIVE, _POLL_STATE
+    st = _POLL_STATE
+    _POLL_STATE = None
+    _BG_JOB_ACTIVE = False
+    _leave_job_ticket(st)
+
+
+def _notify_reload(from_timer=False):
+    global _RELOAD_NOTIFIED
+    if from_timer:
+        if _RELOAD_NOTIFIED:
+            return
+        _RELOAD_NOTIFIED = True
+        _defer_nuke_message(_RELOAD_SCRIPT_MSG)
+        return
+    _RELOAD_NOTIFIED = True
     if nuke is not None:
         nuke.message(_RELOAD_SCRIPT_MSG)
-    return False
+
+
+def _stop_if_pix_edit_updated(from_timer=False):
+    """Drop a job started on this loaded file when the hub script has changed."""
+    if _script_is_current():
+        return False
+    _drop_local_job()
+    _notify_reload(from_timer=from_timer)
+    return True
+
+
+def _another_job_blocks(as_error=False):
+    """True when this click must stop. An updated hub wins over 'already running'."""
+    if _stop_if_pix_edit_updated(from_timer=False):
+        return True
+    busy = False
+    try:
+        ComfyClient, _err = _get_client()
+        busy = bool(ComfyClient.is_busy())
+    except Exception:
+        busy = False
+    if not (_BG_JOB_ACTIVE or busy or _POLL_STATE is not None):
+        return False
+    text = "A Comfy job is already running in this Nuke session. Wait for it."
+    if as_error:
+        raise RuntimeError(text)
+    if nuke is not None:
+        nuke.message(text)
+    return True
+
+
+def _require_current_script():
+    """Stop the job when this Nuke is still running an older Pix-Edit script."""
+    return not _stop_if_pix_edit_updated(from_timer=False)
 
 
 def _apply_project_gate(workflow, output_dir, project_code=None):
@@ -3191,6 +3302,10 @@ def _release_gate_and_queue(st, use_ticket=True):
     except Exception as e:
         text = str(e)
         low = text.lower()
+        if _is_reload_error(text):
+            _drop_local_job()
+            _notify_reload(from_timer=True)
+            return
         if use_ticket and ("409" in text or "429" in text or "not your turn" in low or "still busy" in low):
             if "not valid" in low:
                 st["ticket"] = ""
@@ -3320,6 +3435,10 @@ def _poll_comfy_tick():
     st = _POLL_STATE
     if not st:
         return
+    # Hub script changed while this session still had the old file loaded.
+    # Stop showing that job. Do not open the note inside this callback.
+    if _stop_if_pix_edit_updated(from_timer=True):
+        return
     if st.get("phase") == "gate":
         _poll_gate_tick()
         return
@@ -3368,6 +3487,10 @@ def _poll_comfy_tick():
     status = entry.get("status") or {}
     if status.get("status_str") == "error":
         msgs = status.get("messages") or []
+        if _is_reload_error(msgs):
+            _drop_local_job()
+            _notify_reload(from_timer=True)
+            return
         _finish_job_err("Job failed: %s" % (msgs,))
         return
 
@@ -3499,10 +3622,8 @@ def run_edit_on_node(
     if not prompt or not str(prompt).strip():
         raise RuntimeError("Prompt is empty")
 
-    if _BG_JOB_ACTIVE or ComfyClient.is_busy() or _POLL_STATE is not None:
-        raise RuntimeError(
-            "A Comfy job is already running in this Nuke session. Wait for it."
-        )
+    if _another_job_blocks(as_error=True):
+        return
 
     if frame is None:
         frame = int(nuke.frame())
@@ -3747,6 +3868,7 @@ def run_edit_on_node(
             _log("mask  file → node %s: %s" % (client.id_load_mask, mask_name))
         _log("Prompt text → node %s: %s" % (client.id_prompt, prompt_s[:120]))
         _log("Queueing Comfy job…")
+        _pin_script_build(client)
         if not background:
             prompt_id = client.queue_prompt(wf)
             _log("prompt_id=%s" % prompt_id)
@@ -5008,10 +5130,7 @@ def schedule_image_gen(
         nuke.message("Prompt is empty")
         return
 
-    if _BG_JOB_ACTIVE or ComfyClient.is_busy() or _POLL_STATE is not None:
-        nuke.message(
-            "A Comfy job is already running in this Nuke session. Wait for it."
-        )
+    if _another_job_blocks():
         return
 
     wf_path = workflow or IMAGE_GEN_WORKFLOW
@@ -5357,10 +5476,7 @@ def schedule_image_to_video(
         nuke.message("Prompt is empty")
         return
 
-    if _BG_JOB_ACTIVE or ComfyClient.is_busy() or _POLL_STATE is not None:
-        nuke.message(
-            "A Comfy job is already running in this Nuke session. Wait for it."
-        )
+    if _another_job_blocks():
         return
 
     wf_path = workflow or I2V_WORKFLOW
@@ -5587,10 +5703,7 @@ def schedule_image_description(
         nuke.message("Prompt is empty")
         return
 
-    if _BG_JOB_ACTIVE or ComfyClient.is_busy() or _POLL_STATE is not None:
-        nuke.message(
-            "A Comfy job is already running in this Nuke session. Wait for it."
-        )
+    if _another_job_blocks():
         return
 
     wf_path = workflow or IMAGE_DESC_WORKFLOW
@@ -5734,10 +5847,7 @@ def schedule_image_outpaint(
         nuke.message("Prompt is empty")
         return
 
-    if _BG_JOB_ACTIVE or ComfyClient.is_busy() or _POLL_STATE is not None:
-        nuke.message(
-            "A Comfy job is already running in this Nuke session. Wait for it."
-        )
+    if _another_job_blocks():
         return
 
     wf_path = workflow or IMAGE_OUTPAINT_WORKFLOW
@@ -6007,11 +6117,16 @@ def schedule_comp_depth(
     stamp_key="depth",
     client_prefix="nuke-comp",
     default_workflow=None,
+    ref_image=None,
+    ref_id=None,
+    ref_switch_id=None,
+    ref_required=False,
 ):
     """
-    Pix-Edit > Comp video-to-video.
+    Pix-Edit > Video. Movie in, movie out.
     Upload the selected Read's movie into VHS_LoadVideo (load_id).
-    SaveVideo (save_id) comes back as a new Read, frame range 1 through the end.
+    The save node (save_id) comes back as a new Read, frame range 1 through the end.
+    An optional reference still is uploaded only when a path is given.
     """
     global _BG_JOB_ACTIVE, _POLL_STATE
 
@@ -6051,10 +6166,7 @@ def schedule_comp_depth(
         )
         return
 
-    if _BG_JOB_ACTIVE or ComfyClient.is_busy() or _POLL_STATE is not None:
-        nuke.message(
-            "A Comfy job is already running in this Nuke session. Wait for it."
-        )
+    if _another_job_blocks():
         return
 
     load_id = str(load_id or COMP_DEPTH_LOAD)
@@ -6071,6 +6183,25 @@ def schedule_comp_depth(
     if not os.path.isfile(wf_path):
         nuke.message("Workflow not found:\n%s" % wf_path)
         return
+
+    ref_image = str(ref_image or "").strip()
+    if ref_required and not ref_image:
+        nuke.message(
+            "%s needs a clean plate image.\n\n"
+            "Choose that still in the dialog. It uploads to Load Image node %s."
+            % (label, ref_id or "11")
+        )
+        return
+    if ref_image and not os.path.isfile(ref_image):
+        nuke.message("Reference image was not found:\n%s" % ref_image)
+        return
+    if ref_image:
+        ref_ext = os.path.splitext(ref_image)[1].lower()
+        if ref_ext not in (".png", ".jpg", ".jpeg", ".webp", ".bmp"):
+            nuke.message(
+                "Reference image must be a still (.png or .jpg).\n%s" % ref_image
+            )
+            return
 
     out_dir = output_dir or DEFAULT_OUT
     gated = _apply_project_gate(wf_path, out_dir, project_code)
@@ -6121,6 +6252,23 @@ def schedule_comp_depth(
         client.id_save = save_id
         client._last_filename_prefix = prefix
         _log("%s — video node %s = %s" % (label, load_id, remote))
+        if ref_id:
+            if ref_image:
+                if ref_id not in wf:
+                    raise ComfyError(
+                        "%s graph is missing reference image node %s." % (label, ref_id)
+                    )
+                remote_ref = client.upload_image(
+                    ref_image,
+                    remote_name="%s_ref%s" % (stamp, os.path.splitext(ref_image)[1].lower()),
+                )
+                wf[ref_id].setdefault("inputs", {})["image"] = remote_ref
+                if ref_switch_id and ref_switch_id in wf:
+                    wf[ref_switch_id].setdefault("inputs", {})["switch"] = True
+                _log("%s — reference node %s = %s" % (label, ref_id, remote_ref))
+            elif ref_switch_id and ref_switch_id in wf:
+                wf[ref_switch_id].setdefault("inputs", {})["switch"] = False
+                _log("%s — no reference image, switch %s off" % (label, ref_switch_id))
         _log("Queueing %s…" % label)
     except Exception as e:
         _BG_JOB_ACTIVE = False
@@ -6149,7 +6297,7 @@ def schedule_comp_depth(
 
 
 def show_comp_depth_panel():
-    """Pix-Edit > Comp > DepthCrafter Depth. Movie Read in, depth video out."""
+    """Pix-Edit > Video > DepthCrafter Depth. Movie Read in, depth video out."""
     if nuke is None:
         raise RuntimeError("Must run inside Nuke")
 
@@ -6157,7 +6305,7 @@ def show_comp_depth_panel():
 
     class CompDepthPanel(nukescripts.PythonPanel):
         def __init__(self):
-            nukescripts.PythonPanel.__init__(self, "Comp — DepthCrafter Depth")
+            nukescripts.PythonPanel.__init__(self, "Video — DepthCrafter Depth")
             self.server = nuke.String_Knob("server", "Server")
             self.workflow = nuke.File_Knob("workflow", "Workflow")
             self.workflow.setValue(COMP_DEPTH_WORKFLOW)
@@ -6206,7 +6354,7 @@ def show_comp_depth_panel():
 
 
 def show_comp_alpha_panel():
-    """Pix-Edit > Comp > Video Alpha Mate. Movie in node 9133, SaveVideo 9112."""
+    """Pix-Edit > Video > Video Alpha Mate. Movie in node 9133, SaveVideo 9112."""
     if nuke is None:
         raise RuntimeError("Must run inside Nuke")
 
@@ -6214,7 +6362,7 @@ def show_comp_alpha_panel():
 
     class CompAlphaPanel(nukescripts.PythonPanel):
         def __init__(self):
-            nukescripts.PythonPanel.__init__(self, "Comp — Video Alpha Mate")
+            nukescripts.PythonPanel.__init__(self, "Video — Video Alpha Mate")
             self.server = nuke.String_Knob("server", "Server")
             self.workflow = nuke.File_Knob("workflow", "Workflow")
             self.workflow.setValue(COMP_ALPHA_WORKFLOW)
@@ -6269,6 +6417,85 @@ def show_comp_alpha_panel():
     )
 
 
+def show_video_character_remove_panel():
+    """Pix-Edit > Video > INI Character Remove. Movie 42, required clean plate 11, save 58."""
+    if nuke is None:
+        raise RuntimeError("Must run inside Nuke")
+
+    import nukescripts  # type: ignore
+
+    class VideoRemovePanel(nukescripts.PythonPanel):
+        def __init__(self):
+            nukescripts.PythonPanel.__init__(self, "Video — INI Character Remove")
+            self.server = nuke.String_Knob("server", "Server")
+            self.workflow = nuke.File_Knob("workflow", "Workflow")
+            self.workflow.setValue(VIDEO_REMOVE_WORKFLOW)
+            self.server.setValue(
+                resolve_server_for_workflow(
+                    VIDEO_REMOVE_WORKFLOW, fallback=DEFAULT_SERVER
+                )
+            )
+            self.ref_image = nuke.File_Knob("ref_image", "Clean plate")
+            self.out_dir = nuke.String_Knob("output_dir", "Output dir")
+            self.out_dir.setValue(DEFAULT_OUT)
+            self.project_code = nuke.String_Knob("project_code", "Project code")
+            self.project_code.setValue(_remembered_project_code())
+            self.help_txt = nuke.Text_Knob(
+                "help_txt",
+                "",
+                "<b>Select a Read of a movie</b> (.mp4, .mov, .mkv, .webm, .avi).<br>"
+                "That file uploads to Load Video node <b>42</b>. "
+                "Save video node <b>58</b> comes back as a new Read.<br>"
+                "<b>Clean plate is required.</b> Pick the still with the person painted out. "
+                "That image uploads to Load Image node <b>11</b>.<br>"
+                "Runs on <b>192.168.91.13:8166</b>.",
+            )
+            for k in (
+                self.server,
+                self.workflow,
+                self.ref_image,
+                self.project_code,
+                self.out_dir,
+                self.help_txt,
+            ):
+                self.addKnob(k)
+
+    sel = nuke.selectedNodes()
+    node = sel[0] if sel else None
+    p = VideoRemovePanel()
+    if not p.showModalDialog():
+        _log("INI Character Remove cancelled")
+        return
+    clean_plate = str(p.ref_image.value() or "").strip()
+    if not clean_plate:
+        nuke.message(
+            "INI Character Remove needs a clean plate image.\n\n"
+            "Choose the still with the person painted out. "
+            "It uploads to Load Image node 11."
+        )
+        return
+    if node is None:
+        sel = nuke.selectedNodes()
+        node = sel[0] if sel else None
+    schedule_comp_depth(
+        node=node,
+        server=p.server.value().strip(),
+        workflow=p.workflow.value(),
+        output_dir=p.out_dir.value() or DEFAULT_OUT,
+        project_code=p.project_code.value(),
+        load_id=VIDEO_REMOVE_LOAD,
+        save_id=VIDEO_REMOVE_SAVE,
+        label="INI Character Remove",
+        stamp_key="inirm",
+        client_prefix="nuke-inirm",
+        default_workflow=VIDEO_REMOVE_WORKFLOW,
+        ref_image=clean_plate,
+        ref_id=VIDEO_REMOVE_REF,
+        ref_switch_id=VIDEO_REMOVE_SWITCH,
+        ref_required=True,
+    )
+
+
 def schedule_image_upscale_creative(
     node=None,
     server=DEFAULT_SERVER,
@@ -6311,10 +6538,7 @@ def schedule_image_upscale_creative(
             return
         node = n
 
-    if _BG_JOB_ACTIVE or ComfyClient.is_busy() or _POLL_STATE is not None:
-        nuke.message(
-            "A Comfy job is already running in this Nuke session. Wait for it."
-        )
+    if _another_job_blocks():
         return
 
     load_id = str(load_id or IMAGE_UPSCALE_LOAD)
@@ -6552,9 +6776,10 @@ def register_menu():
     m.addCommand("Image Outpaint...", show_image_outpaint_panel)
     m.addCommand("Image Description...", show_image_description_panel)
     m.addCommand("Image to Video...", show_image_to_video_panel)
-    comp = m.addMenu("Comp")
-    comp.addCommand("DepthCrafter Depth...", show_comp_depth_panel)
-    comp.addCommand("Video Alpha Mate...", show_comp_alpha_panel)
+    video = m.addMenu("Video")
+    video.addCommand("DepthCrafter Depth...", show_comp_depth_panel)
+    video.addCommand("Video Alpha Mate...", show_comp_alpha_panel)
+    video.addCommand("INI Character Remove...", show_video_character_remove_panel)
     images = m.addMenu("Image")
     images.addCommand("Image Upscale Creative...", show_image_upscale_creative_panel)
     images.addCommand("Image IMI Upscale...", show_image_imi_upscale_panel)
@@ -6562,7 +6787,7 @@ def register_menu():
     m.addCommand("Prompt Examples...", show_prompt_examples_panel)
 
     nuke.tprint(
-        "[Pix-Edit] Menu OK — Edit / Hi-res / Ref Hi-res / Gen / Outpaint / Describe / I2V / Comp / Image / Ping | "
+        "[Pix-Edit] Menu OK — Edit / Hi-res / Ref Hi-res / Gen / Outpaint / Describe / I2V / Video / Image / Ping | "
         "server=%s root=%s workflow=%s"
         % (DEFAULT_SERVER, REPO_ROOT, os.path.basename(DEFAULT_WORKFLOW))
     )

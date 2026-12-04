@@ -81,6 +81,8 @@ def _nuke_tool_from_filename(name: str) -> str:
         return "Comp Depth"
     if "alpha_mate" in b or "alphamate" in b or "alpha-mate" in b:
         return "Video Alpha Mate"
+    if "character_remove" in b or "ini_character" in b:
+        return "INI Character Remove"
     if "video" in b or "i2v" in b or "minimax" in b:
         return "Image to Video"
     return ""
@@ -361,7 +363,16 @@ class ComfyClient:
             raise ComfyError(f"Cannot reach ComfyUI at {self.server}: {e}") from e
 
     def _get_json(self, path: str, query: Optional[Dict[str, str]] = None) -> Any:
-        raw = self._request("GET", path, query=query, timeout=30)
+        headers = None
+        if str(path or "").startswith("/history/"):
+            build = str(
+                getattr(self, "script_build", "")
+                or os.environ.get("COMFYNUKE_PACKAGE_VERSION")
+                or ""
+            ).strip()
+            if build:
+                headers = {"X-ComfyNuke-Build": build}
+        raw = self._request("GET", path, headers=headers, query=query, timeout=30)
         return json.loads(raw.decode("utf-8"))
 
     def _post_json(

@@ -1,0 +1,964 @@
+{
+  "1": {
+    "inputs": {
+      "unet_name": "Minimax-H3/minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+      "weight_dtype": "default"
+    },
+    "class_type": "UNETLoader",
+    "_meta": {
+      "title": "H3 Ref2VA · INT8"
+    }
+  },
+  "2": {
+    "inputs": {
+      "shift_video": 12,
+      "shift_audio": 3,
+      "model": [
+        "1",
+        0
+      ]
+    },
+    "class_type": "MiniMaxH3SigmaShift",
+    "_meta": {
+      "title": "MiniMaxH3SigmaShift"
+    }
+  },
+  "3": {
+    "inputs": {
+      "attention": "comfy kitchen attention",
+      "model": [
+        "2",
+        0
+      ]
+    },
+    "class_type": "ModelAttentionBackend",
+    "_meta": {
+      "title": "ModelAttentionBackend"
+    }
+  },
+  "4": {
+    "inputs": {
+      "clip_name": "Minimax-H3/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+      "type": "minimax",
+      "device": "default"
+    },
+    "class_type": "CLIPLoader",
+    "_meta": {
+      "title": "H3 Qwen text encoder"
+    }
+  },
+  "5": {
+    "inputs": {
+      "device": "gpu:0",
+      "clip": [
+        "4",
+        0
+      ]
+    },
+    "class_type": "SelectCLIPDevice",
+    "_meta": {
+      "title": "SelectCLIPDevice"
+    }
+  },
+  "6": {
+    "inputs": {
+      "clip": [
+        "5",
+        0
+      ]
+    },
+    "class_type": "H3RelayTextMemory",
+    "_meta": {
+      "title": "H3RelayTextMemory"
+    }
+  },
+  "7": {
+    "inputs": {
+      "vae_name": "minimax_h3_video_vae_fp16.safetensors"
+    },
+    "class_type": "VAELoader",
+    "_meta": {
+      "title": "H3 video VAE · FP16"
+    }
+  },
+  "8": {
+    "inputs": {
+      "vae_name": "minimax_h3_audio_vae_fp32.safetensors"
+    },
+    "class_type": "VAELoader",
+    "_meta": {
+      "title": "H3 audio VAE · FP32"
+    }
+  },
+  "9": {
+    "inputs": {
+      "lora_name": "MiniMax-H3/H3-Person-Remover-V1.safetensors",
+      "strength_model": 1,
+      "model": [
+        "3",
+        0
+      ]
+    },
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "Person Remover V1 · strength"
+    }
+  },
+  "10": {
+    "inputs": {
+      "image": [
+        "49",
+        0
+      ]
+    },
+    "class_type": "GetImageSize",
+    "_meta": {
+      "title": "GetImageSize"
+    }
+  },
+  "11": {
+    "inputs": {
+      "image": "comfy_20261030_141831_977d4efe.png"
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "CLEAN FIRST FRAME — person painted out, same framing (then Reference switch = true)"
+    }
+  },
+  "12": {
+    "inputs": {
+      "width": [
+        "10",
+        0
+      ],
+      "height": [
+        "10",
+        1
+      ],
+      "batch_size": 1,
+      "color": 65280
+    },
+    "class_type": "EmptyImage",
+    "_meta": {
+      "title": "EmptyImage"
+    }
+  },
+  "13": {
+    "inputs": {
+      "value": 0.5,
+      "mask": [
+        "50",
+        0
+      ]
+    },
+    "class_type": "ThresholdMask",
+    "_meta": {
+      "title": "ThresholdMask"
+    }
+  },
+  "14": {
+    "inputs": {
+      "expand": 6,
+      "tapered_corners": false,
+      "mask": [
+        "13",
+        0
+      ]
+    },
+    "class_type": "GrowMask",
+    "_meta": {
+      "title": "Hard grow 6 px (no feather) = H3 regen area"
+    }
+  },
+  "15": {
+    "inputs": {
+      "x": 0,
+      "y": 0,
+      "resize_source": false,
+      "destination": [
+        "49",
+        0
+      ],
+      "source": [
+        "12",
+        0
+      ],
+      "mask": [
+        "14",
+        0
+      ]
+    },
+    "class_type": "ImageCompositeMasked",
+    "_meta": {
+      "title": "ImageCompositeMasked"
+    }
+  },
+  "16": {
+    "inputs": {
+      "source_frames": [
+        "10",
+        2
+      ],
+      "window_frames": "362",
+      "history_frames": "188",
+      "seed": 904234,
+      "schedule": "adaptive",
+      "seed_mode": "fixed",
+      "seed_overrides": "{}"
+    },
+    "class_type": "H3RelayWindowPlan",
+    "_meta": {
+      "title": "Plan: ONE window for the whole clip (adaptive, up to 362 frames)"
+    }
+  },
+  "17": {
+    "inputs": {
+      "mode": "simple",
+      "mode.num_iterations": [
+        "35",
+        2
+      ],
+      "cache_iterations": false,
+      "initial_iteration_value": [
+        "35",
+        1
+      ]
+    },
+    "class_type": "StartLoop",
+    "_meta": {
+      "title": "Native loop · one H3 window"
+    }
+  },
+  "18": {
+    "inputs": {
+      "reference_history": false,
+      "fps": 24,
+      "history_audio_mode": "generated",
+      "iteration_index": [
+        "17",
+        0
+      ],
+      "resize_anchor": false,
+      "source": [
+        "35",
+        4
+      ],
+      "window": [
+        "35",
+        3
+      ],
+      "previous": [
+        "17",
+        4
+      ],
+      "anchor": [
+        "53",
+        0
+      ]
+    },
+    "class_type": "H3RelayWindowInputs",
+    "_meta": {
+      "title": "H3RelayWindowInputs"
+    }
+  },
+  "19": {
+    "inputs": {
+      "prompt": "Remove the green-masked person and reconstruct the background. Preserve the rest of the video, including its camera motion and frame timing.",
+      "width": [
+        "10",
+        0
+      ],
+      "height": [
+        "10",
+        1
+      ],
+      "length": [
+        "18",
+        8
+      ],
+      "ref_image_size": "match",
+      "clip": [
+        "6",
+        0
+      ],
+      "ref_images.ref_image_0": [
+        "18",
+        11
+      ],
+      "ref_videos.ref_video_0": [
+        "18",
+        5
+      ]
+    },
+    "class_type": "MiniMaxH3ReferenceToVideo",
+    "_meta": {
+      "title": "H3 prompt · reference conditioning"
+    }
+  },
+  "20": {
+    "inputs": {
+      "history_frames": [
+        "18",
+        7
+      ],
+      "first_frame_guide": false,
+      "target_audio_guide": false,
+      "positive": [
+        "19",
+        0
+      ],
+      "latent": [
+        "19",
+        1
+      ],
+      "vae": [
+        "7",
+        0
+      ],
+      "audio_vae": [
+        "8",
+        0
+      ],
+      "frames": [
+        "18",
+        3
+      ],
+      "audio": [
+        "18",
+        4
+      ]
+    },
+    "class_type": "H3RelayApplyHistory",
+    "_meta": {
+      "title": "H3RelayApplyHistory"
+    }
+  },
+  "21": {
+    "inputs": {
+      "frame_idx": 0,
+      "positive": [
+        "20",
+        0
+      ],
+      "latent": [
+        "20",
+        1
+      ],
+      "vae": [
+        "7",
+        0
+      ],
+      "image": [
+        "18",
+        0
+      ]
+    },
+    "class_type": "MiniMaxH3AddGuide",
+    "_meta": {
+      "title": "Native target guide"
+    }
+  },
+  "22": {
+    "inputs": {
+      "activation_memory_gib": 32,
+      "model": [
+        "55",
+        0
+      ],
+      "latent": [
+        "20",
+        1
+      ],
+      "conditioning": [
+        "21",
+        0
+      ]
+    },
+    "class_type": "H3RelaySamplingMemory",
+    "_meta": {
+      "title": "Sampling workspace floor 32 GiB (long single window)"
+    }
+  },
+  "23": {
+    "inputs": {
+      "noise_seed": [
+        "18",
+        10
+      ]
+    },
+    "class_type": "RandomNoise",
+    "_meta": {
+      "title": "RandomNoise"
+    }
+  },
+  "24": {
+    "inputs": {
+      "cfg": 1,
+      "model": [
+        "22",
+        0
+      ],
+      "positive": [
+        "21",
+        0
+      ],
+      "negative": [
+        "21",
+        0
+      ]
+    },
+    "class_type": "CFGGuider",
+    "_meta": {
+      "title": "CFGGuider"
+    }
+  },
+  "25": {
+    "inputs": {
+      "sampler_name": "er_sde"
+    },
+    "class_type": "KSamplerSelect",
+    "_meta": {
+      "title": "KSamplerSelect"
+    }
+  },
+  "26": {
+    "inputs": {
+      "scheduler": "simple",
+      "steps": 12,
+      "denoise": 1,
+      "model": [
+        "55",
+        0
+      ]
+    },
+    "class_type": "BasicScheduler",
+    "_meta": {
+      "title": "BasicScheduler"
+    }
+  },
+  "27": {
+    "inputs": {
+      "noise": [
+        "23",
+        0
+      ],
+      "guider": [
+        "24",
+        0
+      ],
+      "sampler": [
+        "25",
+        0
+      ],
+      "sigmas": [
+        "26",
+        0
+      ],
+      "latent_image": [
+        "20",
+        1
+      ]
+    },
+    "class_type": "SamplerCustomAdvanced",
+    "_meta": {
+      "title": "SamplerCustomAdvanced"
+    }
+  },
+  "28": {
+    "inputs": {
+      "av_latent": [
+        "27",
+        0
+      ]
+    },
+    "class_type": "LTXVSeparateAVLatent",
+    "_meta": {
+      "title": "LTXVSeparateAVLatent"
+    }
+  },
+  "29": {
+    "inputs": {
+      "samples": [
+        "28",
+        0
+      ],
+      "vae": [
+        "7",
+        0
+      ]
+    },
+    "class_type": "VAEDecode",
+    "_meta": {
+      "title": "VAEDecode"
+    }
+  },
+  "30": {
+    "inputs": {
+      "frames": [
+        "29",
+        0
+      ],
+      "window": [
+        "18",
+        12
+      ],
+      "previous": [
+        "17",
+        4
+      ],
+      "audio": [
+        "36",
+        0
+      ]
+    },
+    "class_type": "H3RelayAppendWindow",
+    "_meta": {
+      "title": "H3RelayAppendWindow"
+    }
+  },
+  "31": {
+    "inputs": {
+      "accumulate": false,
+      "output_value": [
+        "30",
+        0
+      ],
+      "next_iteration_value": [
+        "30",
+        0
+      ]
+    },
+    "class_type": "EndLoop",
+    "_meta": {
+      "title": "EndLoop"
+    }
+  },
+  "32": {
+    "inputs": {
+      "audio_mode": "none",
+      "state": [
+        "31",
+        0
+      ]
+    },
+    "class_type": "H3RelayFinishWindows",
+    "_meta": {
+      "title": "H3RelayFinishWindows"
+    }
+  },
+  "35": {
+    "inputs": {
+      "window_controls": "{\"windows\":{\"0\":{\"seed\":\"904234\",\"locked\":true,\"record_id\":\"651e8b5f028947edaa43ce06277ec0f2\"}},\"config_key\":\"0122d7f3247d9bd04d70fc3c3cb27ab58028993d5e9070b72fd132964fe9ad70\"}",
+      "windows": [
+        "16",
+        0
+      ],
+      "source": [
+        "15",
+        0
+      ],
+      "anchor": [
+        "53",
+        0
+      ]
+    },
+    "class_type": "H3RelayReviewWindows",
+    "_meta": {
+      "title": "Review Windows · previews & reroll"
+    }
+  },
+  "36": {
+    "inputs": {
+      "samples": [
+        "28",
+        1
+      ],
+      "vae": [
+        "8",
+        0
+      ]
+    },
+    "class_type": "VAEDecodeAudio",
+    "_meta": {
+      "title": "VAEDecodeAudio"
+    }
+  },
+  "42": {
+    "inputs": {
+      "video": "eeh0130_fg.mp4",
+      "force_rate": 24,
+      "custom_width": 0,
+      "custom_height": 0,
+      "frame_load_cap": 0,
+      "skip_first_frames": 0,
+      "select_every_nth": 1,
+      "format": "AnimateDiff"
+    },
+    "class_type": "VHS_LoadVideo",
+    "_meta": {
+      "title": "SOURCE · Green-masked VIDEO — any fps / any duration (processed at 24 fps internally)"
+    }
+  },
+  "45": {
+    "inputs": {
+      "batch_index": 0,
+      "length": 1,
+      "image": [
+        "42",
+        0
+      ]
+    },
+    "class_type": "ImageFromBatch",
+    "_meta": {
+      "title": "Full-res frame 1"
+    }
+  },
+  "46": {
+    "inputs": {
+      "image": [
+        "45",
+        0
+      ]
+    },
+    "class_type": "GetImageSize",
+    "_meta": {
+      "title": "Full-res size"
+    }
+  },
+  "47": {
+    "inputs": {
+      "expression": "max(32, floor(sqrt(1327104/(a*b)) * a / 32 + 0.5) * 32)",
+      "a": [
+        "46",
+        0
+      ],
+      "b": [
+        "46",
+        1
+      ]
+    },
+    "class_type": "MathExpression|pysssss",
+    "_meta": {
+      "title": "Model width (LoRA budget 1152², /32)"
+    }
+  },
+  "48": {
+    "inputs": {
+      "expression": "max(32, floor(sqrt(1327104/(a*b)) * b / 32 + 0.5) * 32)",
+      "a": [
+        "46",
+        0
+      ],
+      "b": [
+        "46",
+        1
+      ]
+    },
+    "class_type": "MathExpression|pysssss",
+    "_meta": {
+      "title": "Model height (LoRA budget 1152², /32)"
+    }
+  },
+  "49": {
+    "inputs": {
+      "upscale_method": "area",
+      "width": [
+        "47",
+        0
+      ],
+      "height": [
+        "48",
+        0
+      ],
+      "crop": "disabled",
+      "image": [
+        "42",
+        0
+      ]
+    },
+    "class_type": "ImageScale",
+    "_meta": {
+      "title": "Frames at model res (area downscale)"
+    }
+  },
+  "50": {
+    "inputs": {
+      "invert": false,
+      "red": 0,
+      "green": 255,
+      "blue": 0,
+      "threshold": 60,
+      "per_batch": 16,
+      "images": [
+        "49",
+        0
+      ]
+    },
+    "class_type": "ColorToMask",
+    "_meta": {
+      "title": "Key painted green @ model res"
+    }
+  },
+  "51": {
+    "inputs": {
+      "upscale_method": "lanczos",
+      "width": [
+        "10",
+        0
+      ],
+      "height": [
+        "10",
+        1
+      ],
+      "crop": "disabled",
+      "image": [
+        "11",
+        0
+      ]
+    },
+    "class_type": "ImageScale",
+    "_meta": {
+      "title": "Clean frame → model res"
+    }
+  },
+  "52": {
+    "inputs": {
+      "batch_index": 0,
+      "length": 1,
+      "image": [
+        "15",
+        0
+      ]
+    },
+    "class_type": "ImageFromBatch",
+    "_meta": {
+      "title": "Fallback: green-guide frame 1"
+    }
+  },
+  "53": {
+    "inputs": {
+      "switch": true,
+      "on_false": [
+        "52",
+        0
+      ],
+      "on_true": [
+        "51",
+        0
+      ]
+    },
+    "class_type": "LazySwitchKJ",
+    "_meta": {
+      "title": "Reference: false = fallback | true = CLEAN FIRST FRAME"
+    }
+  },
+  "54": {
+    "inputs": {
+      "images": [
+        "52",
+        0
+      ]
+    },
+    "class_type": "PreviewImage",
+    "_meta": {
+      "title": "CHECK: green guide (whole person must be green)"
+    }
+  },
+  "55": {
+    "inputs": {
+      "lora_name": "Minimax-INI_Loras/inicleanup_h3_2k_v1_000003250.safetensors",
+      "strength_model": 0.8,
+      "model": [
+        "9",
+        0
+      ]
+    },
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "Studio LoRA inicleanup 0.8 (ON — bypass to compare)"
+    }
+  },
+  "56": {
+    "inputs": {
+      "upscale_method": "lanczos",
+      "width": [
+        "64",
+        3
+      ],
+      "height": [
+        "64",
+        4
+      ],
+      "crop": "disabled",
+      "image": [
+        "60",
+        0
+      ]
+    },
+    "class_type": "ImageScale",
+    "_meta": {
+      "title": "Resize to EXACT source size"
+    }
+  },
+  "58": {
+    "inputs": {
+      "frame_rate": [
+        "64",
+        0
+      ],
+      "loop_count": 0,
+      "filename_prefix": "INI_Remove_V11/final",
+      "format": "video/h264-mp4",
+      "pix_fmt": "yuv420p",
+      "crf": 10,
+      "save_metadata": true,
+      "trim_to_audio": false,
+      "pingpong": false,
+      "save_output": true,
+      "images": [
+        "56",
+        0
+      ]
+    },
+    "class_type": "VHS_VideoCombine",
+    "_meta": {
+      "title": "FINAL OUTPUT · H.264 MP4 crf 10 · source fps · source size · no audio"
+    }
+  },
+  "60": {
+    "inputs": {
+      "resize_type": "scale by multiplier",
+      "resize_type.scale": 2,
+      "quality": "ULTRA",
+      "images": [
+        "66",
+        0
+      ]
+    },
+    "class_type": "RTXVideoSuperResolution",
+    "_meta": {
+      "title": "RTX Video Super Resolution (detail upscale before final size)"
+    }
+  },
+  "64": {
+    "inputs": {
+      "video_info": [
+        "42",
+        3
+      ]
+    },
+    "class_type": "VHS_VideoInfo",
+    "_meta": {
+      "title": "Source info (fps · frame count · size)"
+    }
+  },
+  "65": {
+    "inputs": {
+      "source_fps": 24,
+      "target_fps": [
+        "64",
+        0
+      ],
+      "scale": 1,
+      "model_name": "flownet.pkl",
+      "batch_size": 8,
+      "use_fp16": true,
+      "images": [
+        "71",
+        0
+      ]
+    },
+    "class_type": "RIFEInterpolation",
+    "_meta": {
+      "title": "RIFE · 24 fps → SOURCE fps (same duration)"
+    }
+  },
+  "66": {
+    "inputs": {
+      "batch_index": 0,
+      "length": [
+        "64",
+        1
+      ],
+      "image": [
+        "65",
+        0
+      ]
+    },
+    "class_type": "ImageFromBatch",
+    "_meta": {
+      "title": "Trim to exact source frame count"
+    }
+  },
+  "67": {
+    "inputs": {
+      "image": [
+        "32",
+        0
+      ]
+    },
+    "class_type": "GetImageSize",
+    "_meta": {
+      "title": "H3 frame count"
+    }
+  },
+  "68": {
+    "inputs": {
+      "expression": "a - 1",
+      "a": [
+        "67",
+        2
+      ]
+    },
+    "class_type": "MathExpression|pysssss",
+    "_meta": {
+      "title": "last index = count - 1"
+    }
+  },
+  "69": {
+    "inputs": {
+      "batch_index": [
+        "68",
+        0
+      ],
+      "length": 1,
+      "image": [
+        "32",
+        0
+      ]
+    },
+    "class_type": "ImageFromBatch",
+    "_meta": {
+      "title": "Last H3 frame"
+    }
+  },
+  "70": {
+    "inputs": {
+      "amount": 2,
+      "image": [
+        "69",
+        0
+      ]
+    },
+    "class_type": "RepeatImageBatch",
+    "_meta": {
+      "title": "Pad: repeat last frame ×2"
+    }
+  },
+  "71": {
+    "inputs": {
+      "image1": [
+        "32",
+        0
+      ],
+      "image2": [
+        "70",
+        0
+      ]
+    },
+    "class_type": "ImageBatch",
+    "_meta": {
+      "title": "H3 frames + 2 pad frames (guarantees ≥ source count)"
+    }
+  }
+}

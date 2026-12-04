@@ -1,251 +1,236 @@
 # ComfyNuke playbook
 
-Handoff for the next person or agent. Written **2026-10-20** against `main` commit `eb0ca15` on https://github.com/Krish-701/ComfyNuke.
+Read this before adding a Pix-Edit option or touching the hub.
+Written **2026-12-04** against `main` `cfe1492` plus the uncommitted Video/INI work that is already live on the hub (package `52876e96ccb4`).
 
-If this file and the code disagree, trust the code and the workflow JSON on disk. Then update this file.
+If this file and the code disagree, the code and the workflow JSON on disk win. Fix this file in the same change.
 
-Older docs (`docs/STUDIO_PLAYBOOK.md`, `README.md` history, anything that says `192.168.91.13` or `D:\AI-Dev\Krish-ComfyNuke`) are stale. This hub is **`192.168.91.11`**.
+`docs/STUDIO_PLAYBOOK.md` is older GPU/start-stop notes only. Anything that says `192.168.91.13` as the hub, `Workflows/Comp/`, or Hi-res v03 as current is stale.
 
 ---
 
-## 0. What this tool is
+## 0. What it is
 
-ComfyNuke lets Nuke artists run ComfyUI graphs without Samba or SSH.
-
-Artists paste one line into the Nuke Script Editor. That downloads `nuke/remote_bootstrap.py` from the hub, syncs scripts and workflow JSON into `~/.comfynuke/cache` on the artist machine, and registers the **Nuke → Pix-Edit** menu.
-
-Jobs do not talk to ComfyUI directly. They go through the hub on port **8600**, which checks the artist IP, optionally requires a project code, proxies `/prompt` to the right GPU box, and writes a usage log.
+Nuke artists run ComfyUI graphs from **Nuke → Pix-Edit**. They use HTTP only, never Samba or SSH.
 
 ```
-Nuke (Windows)
-  GET  http://192.168.91.11:8600/nuke/remote_bootstrap.py
-  GET  scripts + Workflows/*.json + workflow_routes.json
-  POST http://192.168.91.11:8600/comfyui-r/<server_id>/prompt
-        → 127.0.0.1:8166          Edit Image
-        → 127.0.0.1:8177          Image Gen, Image Description
-        → 192.168.91.12:8166      Hi-res, Ref Hi-res, Outpaint, Comp
-        → 127.0.0.1:8188          default /comfyui only
+Nuke (artist PC)
+  exec one-liner ──GET──► hub 192.168.91.11:8600  /nuke/remote_bootstrap.py
+                          /manifest.json → sync code + Workflows/** into ~/.comfynuke/cache
+  Pix-Edit job  ──POST──► :8600/comfy-queue/join         (one line per ComfyUI box)
+                ──POST──► :8600/comfyui-r/<server_id>/upload/image, /prompt
+                ──GET───► :8600/comfyui-r/<server_id>/history/<id>, /view
+                                 │  IP gate · project code · script build · usage log
+                                 ▼
+      8166 → 127.0.0.1:8166        8177 → 127.0.0.1:8177       main → 127.0.0.1:8188
+      8166-12 → 192.168.91.12:8166  8166-13 → 192.168.91.13:8166
 ```
 
-Repo on the hub: `/home/radhakrishnan/ComfyUI-Setup/ComfyNuke`.
+Repo and live serve root: `/home/radhakrishnan/ComfyUI-Setup/ComfyNuke`. Remote: `https://github.com/Krish-701/ComfyNuke`, branch `main`.
 
 ---
 
-## 1. Rules before you change anything
+## 1. Production rules
 
-1. Artists only use HTTP. Do not add Samba, SSH, or a file share as the way they get code.
-2. Do not invent node IDs. Open the workflow JSON and confirm `class_type` and the input key (`image`, `video`, `value`).
-3. Do not send Edit Image to `:8188`. `Edit_Image_v08.json` needs WAS Node Suite, which is on this hub’s `:8166`. A missing node fails the whole graph.
-4. Do not point Nuke at raw `:8166`, `:8177`, or `:8188`. Jobs stay on `:8600/comfyui-r/<id>` so the IP gate and project-code check run.
-5. Poll inside Nuke on the main thread with `QTimer` (`_poll_comfy_tick`). Do not add Python worker threads plus `nuke.executeInMainThread`. That crashed Nuke.
-6. `upload_image()` in `client/comfy_client.py` forces unknown extensions to `.png`. Movies must use `upload_video()`, which keeps `.mp4` / `.mov` / `.mkv` / `.webm` / `.avi`.
-7. Do not commit `studio_config.json`, `server/access_control.json`, `server/project_codes.json`, `server/usage_logs.jsonl`, `.grok/`, `.forbidden`, or `temp-old/`.
-8. Do not store a GitHub token in the repo, the git remote, or a commit. If someone pastes a PAT, use it once for that push and tell them to revoke it.
-9. Do not tick a workflow as “requires a project code” unless a human asks. `require_workflows` starts empty so artists are not blocked.
-10. Do not `kill -9` CUDA or ComfyUI processes. SIGTERM only. Do not restart ComfyUI just because the code server changed.
-11. Do not move live graphs out of `Workflows/`. Nested Comp graphs stay in `Workflows/Comp/`.
-12. Nuke UI changes are not proven until an artist reloads the script and runs the menu. Shell checks do not open Nuke.
+1. **The hub serves this working tree as it is.** Saving a file under `nuke/`, `client/`, `Workflows/`, or `workflow_routes.json` reaches artists on their next request. There is no build step. Treat every save here as a deploy.
+2. **Any change to a synced file stops jobs in flight.** The package version is a hash of every `SYNC_FILES` entry (`build_manifest`). When it changes, `POST /prompt` from an older loaded script gets `400 Reload the script`, and `history_is_current` makes running polls end with that message. This includes **Admin → Workflow servers → Save**, because it rewrites `workflow_routes.json` and `studio_config.json`. Ship during a quiet window, or check that `/comfyui-r/<id>/queue` is empty on the affected boxes first.
+3. Stage work outside the live tree (a `git worktree` or branch checkout elsewhere), run §8, then bring it into this tree in one step.
+4. Artists only use HTTP. Jobs always go through `:8600/comfyui-r/<id>`. Never point Nuke at raw `:8166/:8177/:8188`. That skips the IP gate, project codes, queue, and logs.
+5. Never invent node IDs. Read them from the API-format JSON (`class_type` plus input key).
+6. Nuke work stays on the main thread. Use `QTimer` polling (`_schedule_ms`, `_poll_comfy_tick`). No worker thread plus `executeInMainThread`. That crashed Nuke.
+7. Movies use `client.upload_video()`. `upload_image()` forces unknown extensions to `.png`.
+8. A route only says where a job goes. Check that the box has every custom node (`tools/check_workflows.py --live`) before artists see the menu.
+9. Do not tick a workflow in Project maintenance unless a human asks.
+10. Do not `kill -9` ComfyUI or CUDA processes. Use SIGTERM only. Do not restart ComfyUI because the code server changed. Do not start `:8188` with `start-comfyui-production.sh` (it can SIGTERM `:8177`).
+11. Never commit `studio_config.json`, `server/access_control.json`, `server/project_codes.json`, `server/usage_logs.jsonl`, `.grok/`, `.forbidden`, or `temp-old/`. Never store a GitHub token in the repo or remote URL.
+12. Shell checks do not open Nuke. A menu change counts as done only after an artist re-runs the one-liner and uses it.
 
 ---
 
-## 2. Where the code lives
+## 2. Code map
 
-| Path | Role |
+| Path | Owns |
 |------|------|
-| `nuke/ComfyEdit.py` | Pix-Edit menu, export, project-code memory, queue, poll, result Read |
-| `nuke/remote_bootstrap.py` | What artists execute. Sync list must match `SYNC_FILES` |
-| `nuke/artist_one_liner.txt` | Paste into Nuke |
-| `client/comfy_client.py` | Upload, build prompt, queue, download |
-| `server/serve_code.py` | Hub HTTP `:8600`: files, IP gate, proxy, admin, project-code enforcement |
-| `server/admin_ui.html` | Admin page. Read from disk each request (`Cache-Control: no-store`) |
-| `server/project_codes.py` | Project codes, groups, which workflows require a code |
-| `server/access_control.py` | Machines, roles, `skip_project_code` (R&D) |
-| `server/usage_log.py` | Who ran which Nuke tool, project, iteration |
-| `server/workflow_routes.py` | Load/save routes; discover workflow JSON for the admin tick list |
-| `workflow_routes.json` | Live route table. Nuke reads it through `/api/comfy-routes` |
-| `Workflows/` | Live graphs artists sync. Flat files plus `Workflows/Comp/` |
-| `studio_config.json` | Gitignored local fallback. Prefer the live routes file |
+| `nuke/remote_bootstrap.py` | What artists exec. Manifest sync into `~/.comfynuke/cache`, sets `COMFYNUKE_*` env, loads `ComfyEdit`, calls `register_menu()` |
+| `nuke/ComfyEdit.py` | Menu, panels, export (plate/mask/crop/movie), project-code memory, hub queue, poll, result Read |
+| `client/comfy_client.py` | `ComfyClient`: load API JSON, `upload_image/upload_video`, `queue_prompt` (sends `extra_data` and `X-ComfyNuke-Build`), history, `/view` download |
+| `server/serve_code.py` | `:8600`: static files (allow-list), manifest/version, IP gate, `/comfyui[-r/<id>]` proxy, build check, admin API |
+| `server/comfy_lane.py` | One waiting line per server id. Only the head ticket may `POST /prompt` |
+| `server/workflow_routes.py` + `workflow_routes.json` | Server list and basename → server id. Read from disk on every request |
+| `server/project_codes.py` | Codes, groups, `require_workflows` (matched by basename) |
+| `server/access_control.py` | Machines/IPs, roles, `skip_project_code` |
+| `server/usage_log.py` | Job log and tool naming (`CORE_NUKE_TOOLS`, `nuke_tool_from_filename`, `infer_nuke_tool`) |
+| `server/admin_ui.html` | Admin page, read from disk each request |
+| `tools/check_workflows.py` | Release check (§8). Not synced to artists |
 
-Artist cache after bootstrap: `~/.comfynuke/cache/` on that Nuke machine. Remembered project code: `~/.comfynuke/project_code.json` (`code`, `left`). That file never goes to the hub.
+Artist side: `~/.comfynuke/cache/` (code and graphs), `~/.comfynuke/project_code.json` (remembered code, never sent to the hub).
 
 ---
 
 ## 3. Hub process
 
-Admin: http://192.168.91.11:8600/admin
+- Live process: a manual `nohup`, **not** systemd (`comfynuke-code.service` is inactive).
+  ```bash
+  cd /home/radhakrishnan/ComfyUI-Setup/ComfyNuke
+  nohup /usr/bin/python3 server/serve_code.py --root "$PWD" --host 0.0.0.0 --port 8600 \
+    >> /tmp/comfynuke-code-8600.log 2>&1 &
+  ```
+- Health: `curl -sS http://127.0.0.1:8600/health`. Version: `/version`. Admin: `http://192.168.91.11:8600/admin`.
+- **Restart only after editing hub Python** (`server/*.py`). Use SIGTERM on the pid from `ps -ef | grep serve_code.py`, then run the same command again. A restart clears the in-memory queue and the prompt→build map, so jobs in flight are stopped. Do it in a quiet window.
+- `SYNC_FILES` is read at import. A new sync path is not in `/manifest.json` until the restart.
+- No restart is needed for `admin_ui.html`, `workflow_routes.json`, workflow JSON, `nuke/*.py`, or `client/*.py` (but see §1.2).
 
-Health: `curl -sS http://127.0.0.1:8600/health` → `ComfyNuke code server OK`.
-
-The systemd unit `comfynuke-code.service` is **inactive**. The process that is actually serving `:8600` is a manual `nohup`:
-
-```bash
-/usr/bin/python3 server/serve_code.py \
-  --root /home/radhakrishnan/ComfyUI-Setup/ComfyNuke \
-  --host 0.0.0.0 --port 8600
-```
-
-Log: `/tmp/comfynuke-code-8600.log`.
-
-Restart only this process, and only after a Python change on the hub (`serve_code.py`, `project_codes.py`, `usage_log.py`, `workflow_routes.py`, `access_control.py`). Find the pid with `ps -ef | grep serve_code.py`. SIGTERM that pid. Start the same command with `nohup` again. Confirm `/health` and that an in-flight artist request still returns 200.
-
-These are read from disk and do **not** need a restart:
-
-- `server/admin_ui.html`
-- `workflow_routes.json`
-- workflow JSON under `Workflows/`
-- `nuke/ComfyEdit.py` and `nuke/remote_bootstrap.py` (artists download them on the next Nuke launch)
-
-`SYNC_FILES` inside `serve_code.py` is in memory. A new sync path is invisible to `/manifest.json` until the code server restarts. The nested file is still downloadable before that restart if the URL is under `Workflows/` (`ALLOWED_PREFIXES`).
-
-Do not start `:8188` with `start-comfyui-production.sh`. That script can SIGTERM the existing `:8177` process. Port details and GPU warnings are in `docs/STUDIO_PLAYBOOK.md` §2. Treat that file as ops notes, not as the menu or node-ID list.
-
-| Port | What |
-|------|------|
-| **8600** | This repo’s code server and proxy |
-| **8166** on this hub | Edit ComfyUI. Edit Image v08 |
-| **8177** on this hub | Production. Image Gen and Image Description |
-| **8188** on this hub | Extra production listener. Default `/comfyui` proxy |
-| **8166** on `192.168.91.12` | Route id `8166-12`. Hi-res, Ref Hi-res, Outpaint, Comp |
+| Server id | URL | Has (checked 2026-12-04) |
+|-----------|-----|--------------------------|
+| `8166` | 127.0.0.1:8166 | Edit Image v08 (WAS Node Suite) |
+| `8177` | 127.0.0.1:8177 | Image Gen, Image Description. **Down on 2026-12-04** |
+| `main` | 127.0.0.1:8188 | Default `/comfyui`. **Down on 2026-12-04** |
+| `8166-12` | 192.168.91.12:8166 | Hi-res, Ref Hi-res, Outpaint, DepthCrafter, Alpha Mate, both upscalers |
+| `8166-13` | 192.168.91.13:8166 | INI Character Remove (H3Relay and RIFE nodes). The only box that has every node MiniMax I2V uses |
 
 ---
 
 ## 4. Artist launch
 
-Every Nuke session, Script Editor:
-
 ```python
 exec(__import__('urllib.request').request.urlopen('http://192.168.91.11:8600/nuke/remote_bootstrap.py', timeout=60).read().decode('utf-8'))
 ```
 
-Source file: `nuke/artist_one_liner.txt`.
-
-Bootstrap always re-downloads `nuke/ComfyEdit.py`, `client/comfy_client.py`, and the workflows listed in `_ALWAYS_REFRESH`. Anything under `Workflows/Comp/` is also refreshed because the path contains `/Comp/`.
-
-After a menu or script change, tell artists to run that line again. A git push alone does not update an open Nuke.
+Every workflow JSON is downloaded again on every launch. Code files are downloaded only when their hash differs. After any change, artists must run this line again. A running Nuke that sees a new package stops its job and shows "Reload the script."
 
 ---
 
-## 5. Pix-Edit menu
+## 5. Live menu
 
-`register_menu()` in `nuke/ComfyEdit.py`. One job at a time per Nuke (`_BG_JOB_ACTIVE`). ComfyUI still has its own queue.
+Built in `register_menu()` (`nuke/ComfyEdit.py`). Node-ID constants are near the top of that file (about lines 120–210).
 
-| Menu | Workflow | Server id | What Nuke sends | Result |
-|------|----------|-----------|-----------------|--------|
-| Edit Image | `Workflows/Edit_Image_v08.json` | `8166` | plate LoadImage **80**, mask LoadImage **123**, prompt **109** `.value` | Read of the still |
-| Edit Image Hi-res | `Workflows/Edit_Image_Hi_res_v04.json` (alias `Edit_Image_Hi_res.json`) | `8166-12` | plate **500**, mask **499**, prompt **494** `.value` | Read. If `91.12` is down, tell the artist to use Edit Image. Do not fail over silently |
-| Edit Image Ref Hi-res | `Workflows/Edit_Image_Ref_Hi_res_v02.json` | `8166-12` | plate **500**, mask **499**, reference **510**, prompt **509** | Read |
-| Image Gen | `Workflows/Image_generation_v01.json` | `8177` | prompt **73** `.value`, no plate | Read. SaveImage **29** |
-| Image Outpaint | `Workflows/Image_outpaint_v01.json` | `8166-12` | image **13**, default prompt **73** “outpaint the image in red marked area”, SaveImageAdvanced **110** | Read |
-| Image Description | `Workflows/Image_Description_v01.json` | `8177` | text **4**, LoadImage **5**, PreviewAny **12**. A selected Crop sends only the cropped pixels | StickyNote, not a Read |
-| Image to Video | `Workflows/video_minimax_h3_i2v.json` | not assigned in `workflow_routes.json` (falls through to `main` / `:8188`) | current frame PNG → LoadImage **114**, prompt **141** `.value` | Video Read. The MiniMax node may be missing on a box; do not invent a route |
-| Comp → DepthCrafter Depth | `Workflows/Comp/DepthCrafter_Depth_V02.json` | `8166-12` | movie file → VHS_LoadVideo **3** input `video`. No prompt | SaveVideo **30** |
-| Comp → Video Alpha Mate | `Workflows/Comp/LTX_2.5_Alpha_Mate_V02.json` | `8166-12` | movie file → VHS_LoadVideo **9133** input `video` (template value `Comp-98.mp4`). No prompt. VAE Decode **9107** is full decode, not tiled | SaveVideo **9112** |
-| Ping Server | — | — | checks the proxy | — |
+| Menu | Workflow | Server | Sends | Returns | Scheduler | `client_id` prefix | Log tool |
+|------|----------|--------|-------|---------|-----------|--------------------|----------|
+| Edit Image | `Workflows/Edit_Image_v08.json` | 8166 | plate LoadImage 80, mask 123, prompt 109.value | still Read | `schedule_edit` | (client default) | Edit Image |
+| Edit Image Hi-res | `Edit_Image_Hi_res_v04.json` (alias `Edit_Image_Hi_res.json`) | 8166-12 | plate 500, mask 499, prompt 494 | still Read | `schedule_edit` | | Edit Image Hi-res |
+| Edit Image Ref Hi-res | `Edit_Image_Ref_Hi_res_v02.json` | 8166-12 | plate 500, mask 499, ref 510, prompt 509 | still Read | `schedule_edit` | | Edit Image Ref Hi-res |
+| Image Gen | `Image_generation_v01.json` | 8177 | prompt 73.value | Read (SaveImage 29) | `schedule_image_gen` | `nuke-t2i` | Image Gen |
+| Image Outpaint | `Image_outpaint_v01.json` | 8166-12 | image 13, prompt 73 | Read (110) | `schedule_image_outpaint` | `nuke-outpaint` | Image Outpaint |
+| Image Description | `Image_Description_v01.json` | 8177 | text 4, LoadImage 5 | StickyNote (PreviewAny 12) | `schedule_image_description` | `nuke-desc` | Image Description |
+| Image to Video | `video_minimax_h3_i2v.json` | **no route → main** | LoadImage 114, prompt 141 | movie Read | `schedule_image_to_video` | `nuke-i2v` | Image to Video |
+| Video → DepthCrafter Depth | `Workflows/Video/DepthCrafter_Depth_V02.json` | 8166-12 | VHS_LoadVideo 3 | SaveVideo 30 | `schedule_comp_depth` | `nuke-comp` | Comp Depth |
+| Video → Video Alpha Mate | `Workflows/Video/LTX_2.5_Alpha_Mate_V02.json` | 8166-12 | VHS_LoadVideo 9133 | SaveVideo 9112 | `schedule_comp_depth` | `nuke-alpha` | Video Alpha Mate |
+| Video → INI Character Remove | `Workflows/Video/INI-Character-Remove_v01.json` | 8166-13 | VHS_LoadVideo 42, clean plate LoadImage 11 (required), LazySwitchKJ 53 = true | VHS_VideoCombine 58 | `schedule_comp_depth(ref_*)` | `nuke-inirm` | INI Character Remove |
+| Image → Upscale Creative | `Workflows/Images/Image_upscale_Creative_V01.json` | 8166-12 | LoadImage 38 | SaveImage 39 | `schedule_image_upscale_creative` | `nuke-upscale` | Image Upscale Creative |
+| Image → IMI Upscale | `Workflows/Images/Image_IMI_Upscale_V01.json` | 8166-12 | LoadImage 129 | SaveImage 131 | `schedule_image_upscale_creative` | `nuke-imi` | Image IMI Upscale |
+| Ping Server / Prompt Examples | — | — | — | — | — | — | — |
 
-Hi-res v03 (plate 164 / mask 167 / prompt 161) is legacy. The live menu prefers v04.
-
-Routing is by **workflow basename**. `resolve_server_for_workflow()` calls `GET /api/comfy-routes` and opens `http://192.168.91.11:8600/comfyui-r/<server_id>`. Change a box in the admin **Workflow servers** tab, or edit `workflow_routes.json`. No code-server restart for a route-only edit.
-
-Usage-log tool names (`server/usage_log.py` and `_nuke_tool_from_filename` in the client) must match the menu, and the specific name must be checked **before** the generic `video` / `i2v` rule:
-
-- DepthCrafter → `Comp Depth`
-- Alpha Mate → `Video Alpha Mate`
-
-`client_id` prefixes: `nuke-comp-` for Depth, `nuke-alpha-` for Alpha Mate. `infer_nuke_tool` checks `nuke-alpha` before `nuke-comp`.
+Known gap: Image to Video has no route, so it goes to `main` (`:8188`, down). The only box with all its nodes is `8166-13`. Add a route only when someone confirms that box should take I2V load.
 
 ---
 
-## 6. How a Comp video job runs
+## 6. Job lifecycle (all tools)
 
-`schedule_comp_depth()` is the shared video-to-video path. DepthCrafter calls it with the defaults. Video Alpha Mate passes `load_id=9133`, `save_id=9112`, `label="Video Alpha Mate"`, `client_prefix="nuke-alpha"`.
+1. Panel → `schedule_*`. `_another_job_blocks()` allows one job per Nuke and stops first if the hub package changed.
+2. `resolve_server_for_workflow()` reads `GET /api/comfy-routes` (falls back to the cached `workflow_routes.json`) and returns `:8600/comfyui-r/<id>`.
+3. `_refresh_workflow_from_server()` pulls the graph. It tries `Workflows/Video`, `Workflows/Comp`, `Workflows/Images`, `Workflows`, then the root name. The hub's `resolve_workflow_file` resolves the same way, so a moved graph still loads.
+4. `_apply_project_gate()` asks `/projects/policy`, validates the code, remembers it for `PROJECT_CODE_STAY = 6` jobs, and sets `output_dir/<CODE>`.
+5. Export and upload: still → `write_visible_frame_png` / `export_frame_for_comfy` → `upload_image`. Movie Read (not `%`/`#` sequences) → `upload_video`.
+6. Copy the template, set input nodes, set the save node `filename_prefix`, set `client.id_save`.
+7. `_arm_comfy_job()` pins `client.script_build`. `_poll_gate_tick` joins `/comfy-queue/join` and waits until that server is free and this ticket is at the head.
+8. `queue_prompt` → hub checks build, then project code, then queue claim → ComfyUI. The hub records prompt_id → build.
+9. `_poll_comfy_tick` polls history every 2 s. The download prefers `id_save`. `_finish_job_ok` → `_create_result_read`. Movies get range 1..last (`_apply_video_read_range`, applied after `reload`).
 
-1. Selected node must be a Read of a real movie, or a node fed by that Read. Sequences (`%` or `#` in the path) are rejected.
-2. `_apply_project_gate` runs (see §7).
-3. The workflow JSON is refreshed from `:8600`. Comp files must be requested as `Workflows/Comp/<name>.json`, not only `Workflows/<name>.json`. Names are listed in `_COMP_WORKFLOW_NAMES`.
-4. `upload_video()` posts to Comfy `/upload/image` with `type=input` and keeps the movie extension.
-5. The graph is copied. Node `load_id` input `video` is set to the uploaded filename. Node `save_id` `filename_prefix` becomes `video/<stamp>`. `client.id_save` is the save node so the download prefers that video.
-6. `queue_prompt` sends `extra_data.workflow_file`, `nuke_tool`, and `project_code`. The hub enforces the code on `POST /prompt`.
-7. `_poll_comfy_tick` waits (timeout 3600s for Comp) and downloads the file.
-8. `_create_result_read` makes `ComfyEdit_Result_###`. For a movie, `_apply_video_read_range` sets the Read to frame **1** through the real last frame (`origfirst`/`origlast`/`first`/`last`, frame mode “start at”). It also sets the script frame range to **1–last** when the clip is longer than one frame, so Play covers the clip. The range is written **after** `reload`, because reload puts Nuke’s project range back. Length comes from ffprobe, then the mp4/mov sample table (`_mp4_video_frame_count`), then OpenCV.
-
-Image jobs still export a PNG of the current frame (or the Crop). They do not upload the whole sequence.
-
----
-
-## 7. Project codes
-
-Live data: `server/project_codes.json` (gitignored). Logic: `server/project_codes.py`. Admin tab: **Project maintenance**.
-
-- Match is case-insensitive. The stored spelling is canonical (`oig_symu` validates as `OIG_SYMU`).
-- Groups: Roto, MM, CH-Paint, HYD-Paint, Comp, CG, DMP, All-Group. Groups are for admins. Artists type only the code.
-- Archive and restore. Do not delete codes that already appear in logs.
-- Bulk import moves an existing active code into the chosen group and restores an archived code into that group.
-- Groups in the admin UI start collapsed.
-- A workflow requires a code only when its **basename** is in `require_workflows`. Empty list means every workflow runs with no code.
-- A machine with **Skip project code** (R&D) bypasses the prompt and is logged with an empty project.
-- Enforcement is on the hub at queue time (`_enforce_project_code`), not only in the Nuke dialog. Public endpoints: `GET /projects/policy?workflow=` and `POST /projects/validate`.
-- On a required workflow, Nuke remembers the validated code for **6** jobs across any Pix-Edit tool (`PROJECT_CODE_STAY = 6`), then asks again. The next code gets another 6. State is only on that artist’s machine.
-- When a code is used, the output folder becomes `output_dir/<CODE>`.
+Timeouts by tool: Edit/Gen 600 s, Describe 300 s, Outpaint/Upscale 900 s, I2V 1800 s, Video tools 3600 s, plus up to 2 h waiting in line.
 
 ---
 
-## 8. Add another workflow
+## 7. Adding a new option
 
-Do all of these or artists will not see it.
+Most new tools fit one of three existing paths. Reuse a path. Do not copy-paste a new scheduler.
 
-1. Put the API-format JSON in `Workflows/` or, for Comp, `Workflows/Comp/<Name>.json`. Do not leave it only at the repo root.
-2. Find the input node and the save node in that JSON. Record the id and the input key (`image` or `video` or `value`).
-3. Add a menu command in `register_menu()`. Comp items go on the existing `comp = m.addMenu("Comp")` submenu.
-4. Reuse `schedule_comp_depth()` for movie-in / video-out. Reuse the still-image schedulers for plate + prompt. Set `client.id_save` to the save node.
-5. Add the basename to `workflow_routes.json` with a real `server_id`. Comp and other custom graphs currently use `8166-12` (`http://192.168.91.12:8166`). Say which box you chose. If that box lacks the custom nodes, the job fails at queue time; move the route in Workflow servers. Do not guess a new IP silently.
-6. Add the basename to `KNOWN_WORKFLOWS` in `server/workflow_routes.py` so Project maintenance can list it. Discovery already scans `Workflows/*/*.json` one level down.
-7. Add the **repo-relative** path to all three lists: `SYNC_FILES` in `server/serve_code.py`, `_SYNC_FILES` and `_ALWAYS_REFRESH` in `nuke/remote_bootstrap.py`.
-8. Add the basename to `_COMP_WORKFLOW_NAMES` in `ComfyEdit.py` if the file lives under `Workflows/Comp/`, so refresh requests `Workflows/Comp/<name>.json`.
-9. Map the filename to a stable tool name in **both** `nuke_tool_from_filename` functions, and add that name to `CORE_NUKE_TOOLS`. Check the new name before the generic `video` rule.
-10. Restart `:8600` if you edited hub Python. Tell artists to re-run the one-liner.
-11. Do not add the workflow to `require_workflows` unless asked.
+| Shape | Reuse | Pass |
+|-------|-------|------|
+| Selected node → one still → still out | `schedule_image_upscale_creative` | `load_id`, `save_id`, `label`, `stamp_key`, `client_prefix`, `default_workflow` |
+| Movie Read → movie out (optional still ref) | `schedule_comp_depth` | the above + `ref_image`, `ref_id`, `ref_switch_id`, `ref_required` |
+| Plate + roto mask + prompt → still | `schedule_edit` / `run_edit_on_node` | workflow path. Node IDs resolve in `run_edit_on_node` / `ComfyClient` |
 
-`workflow_routes.json` stores basenames only. The path on disk can be nested.
+Write a new scheduler only if the input or output shape is truly new (for example multi-frame stills or text out). If you do, keep `_another_job_blocks()`, `_apply_project_gate()`, and `_arm_comfy_job()` in that order.
+
+### Checklist (everything here must be done before release)
+
+Use the basename `New_Tool_V01.json` and the tool name `New Tool` as examples.
+
+1. **Graph**: In ComfyUI use *Export (API)*. Save to `Workflows/Images/` (stills) or `Workflows/Video/` (movies). Use one basename and keep it unique across all folders. Record each input node id plus key (`image`/`video`/`value`/`switch`) and the save node id.
+2. **Box**: Choose a server id that already has the nodes:
+   `python3 tools/check_workflows.py --live` (after step 6), or check one graph against one box through `/comfyui-r/<id>/object_info`. To add a new box, add it in Admin → Workflow servers. Never guess an IP.
+3. **Constants** in `nuke/ComfyEdit.py` (next to `IMAGE_IMI_*` / `VIDEO_REMOVE_*`): `NEW_TOOL_REL`, `NEW_TOOL_WORKFLOW`, node-id constants with a `# class_type.input` comment. Add the basename to `_NESTED_WORKFLOW_DIRS`.
+4. **Panel** `show_new_tool_panel()` modelled on `show_image_imi_upscale_panel` / `show_video_character_remove_panel`. Show the server from `resolve_server_for_workflow`, the remembered project code, and help text listing the node ids. Call the shared scheduler.
+5. **Menu**: one `addCommand` in `register_menu()` under the right submenu (`Video` or `Image`). Update the `nuke.tprint` summary if you add a submenu.
+6. **Sync lists** (repo-relative path), all three: `SYNC_FILES` in `server/serve_code.py`, and `_SYNC_FILES` plus `_ALWAYS_REFRESH` in `nuke/remote_bootstrap.py`.
+7. **Route**: add `{"file": "New_Tool_V01.json", "server_id": "<id>", "notes": "in X, out Y on <host>"}` to `workflow_routes.json`, and add the basename to `KNOWN_WORKFLOWS` in `server/workflow_routes.py`.
+8. **Log naming**, all four places:
+   - `_nuke_tool_from_filename` in `client/comfy_client.py`
+   - `nuke_tool_from_filename` in `server/usage_log.py` (same rule, same order)
+   - `infer_nuke_tool` in `server/usage_log.py` (`client_prefix` rule)
+   - `CORE_NUKE_TOOLS` in `server/usage_log.py`
+
+   Put specific rules **before** the generic `upscale` / `video` / `i2v` rules. Make the `client_prefix` unique and check that no other rule's substring matches it (e.g. `nuke-alpha` is checked before `nuke-comp`).
+9. **Project code**: do nothing unless asked. If asked, tick it in Admin → Project maintenance.
+10. **Docs**: add a row to §5 here and the menu line in `README.md`.
+11. **Verify** with §8. Then release with §9.
+
+Changing an existing graph's nodes: bump the version in the filename (`_V02`), keep the old file until no artist cache uses it, and update the constants, sync lists, route, and `KNOWN_WORKFLOWS` together.
 
 ---
 
-## 9. Git
+## 8. Verify before release
 
-Remote: https://github.com/Krish-701/ComfyNuke, branch `main`.
+```bash
+cd /path/to/staging-tree
+python3 -m py_compile nuke/ComfyEdit.py nuke/remote_bootstrap.py client/comfy_client.py server/*.py
+python3 tools/check_workflows.py            # lists, routes, API format agree
+python3 tools/check_workflows.py --live     # each routed box has every node
+```
 
-Latest pushed commit when this playbook was written: `eb0ca15` — “Add Pix-Edit Comp video tools and remember a project code for six jobs.”
-
-Commit only the files the task touched. Leave `.forbidden`, `.grok/`, and `temp-old/` untracked. Do not commit the live project-code list.
-
-Push only when the user asks, and only with a token they just gave you. Do not write the token into a file in the repo.
-
----
-
-## 10. Checks that do not need Nuke
+After the release reaches the live tree:
 
 ```bash
 curl -sS http://127.0.0.1:8600/health
-curl -sS -o /dev/null -w "%{http_code}\n" \
-  http://127.0.0.1:8600/Workflows/Comp/LTX_2.5_Alpha_Mate_V02.json
-curl -sS http://127.0.0.1:8600/api/comfy-routes
-python3 -m py_compile nuke/ComfyEdit.py client/comfy_client.py server/serve_code.py
+curl -sS http://127.0.0.1:8600/manifest.json | python3 -m json.tool | grep -B1 -A4 New_Tool
+curl -sS -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8600/Workflows/<Folder>/New_Tool_V01.json
+curl -sS http://127.0.0.1:8600/api/comfy-routes | python3 -m json.tool | grep -A2 New_Tool
 ```
 
-A 200 on the workflow URL proves the hub can serve it. It does not prove the GPU box has the custom nodes.
+Then one real run in Nuke: re-run the one-liner, use the menu, confirm the Read appears, and confirm the row in Admin → Logs shows the right tool name and project.
+
+`--live` currently reports these known issues: I2V has no route, and `8177`/`main` are down. Do not treat them as caused by your change, but do not add to the list.
 
 ---
 
-## 11. What is already done
+## 9. Release
 
-- Live graphs are served from `Workflows/`. Old root URLs still alias to the same file when the root copy is missing.
-- Pix-Edit menus in the table in §5, including Comp → DepthCrafter Depth and Comp → Video Alpha Mate.
-- Returned movies use Read frame range 1 through the last frame, and the script range is set to that span.
-- Project codes, groups, bulk import, search, sort, multi-archive, collapsible groups, usage logs, R&D skip.
-- A validated project code stays for 6 jobs on that Nuke, then is asked again.
+1. Check the boxes you are about to touch are idle: `curl -s http://127.0.0.1:8600/comfyui-r/<id>/queue`.
+2. Bring the staged change into `/home/radhakrishnan/ComfyUI-Setup/ComfyNuke` in one step (`git pull` / `git merge`), not by editing files one at a time.
+3. If `server/*.py` changed, restart `:8600` (§3).
+4. Run the post-release checks in §8.
+5. Tell artists to re-run the one-liner.
+6. Commit only the files the task touched, with a plain message. Push only when the user asks, using a token they give for that push.
 
-## 12. Do not assume
+Rollback: `git checkout <previous-commit> -- <files>` in the live tree (plus a restart if `server/*.py` changed), then artists re-run the one-liner.
 
-- Which ComfyUI box has DepthCrafter, LTX Alpha Mate, or MiniMax installed. The route says where we send the job. A missing custom node is a ComfyUI install problem, not a Nuke inject problem.
-- That systemd is running the code server. Check the process.
-- That an artist Nuke has the new menu before they run the one-liner.
-- Node IDs from `docs/STUDIO_PLAYBOOK.md` or the old Windows `PLAYBOOK`. Those files lag this one.
+---
+
+## 10. Project codes and access
+
+- Data: `server/project_codes.json` (gitignored). Logic: `server/project_codes.py`. UI: Admin → Project maintenance.
+- `require_workflows` is matched by basename. It is enforced on the hub at `POST /prompt` (`_enforce_project_code`), not only in Nuke.
+- Codes are case-insensitive. The stored spelling is canonical. Archive codes; do not delete codes that appear in logs.
+- Machines with **Skip project code** (R&D) are logged with an empty project.
+- Nuke remembers a validated code for 6 jobs across all tools, then asks again.
+- Output goes to `output_dir/<CODE>` when a code is used.
+
+---
+
+## 11. Do not assume
+
+- That a route means the box can run the graph. Run `--live`.
+- That systemd runs `:8600`. Check `ps`.
+- That an open Nuke has your change before the artist runs the one-liner.
+- That saving routes in the admin page is harmless. It changes the package and stops jobs in flight (§1.2).
+- Node IDs from older docs. Read the JSON.

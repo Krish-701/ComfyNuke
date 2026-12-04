@@ -20,6 +20,11 @@
       "id": "8166-12",
       "name": "Edit Hi-res ComfyUI 91.12:8166",
       "url": "http://192.168.91.12:8166"
+    },
+    {
+      "id": "8166-13",
+      "name": "INI Character Remove 91.13:8166",
+      "url": "http://192.168.91.13:8166"
     }
   ],
   "workflows": [
@@ -88,6 +93,11 @@
       "file": "LTX_2.5_Alpha_Mate_V02.json",
       "server_id": "8166-12",
       "notes": "Comp Video Alpha Mate V02: upload video node 9133, SaveVideo node 9112, VAE Decode 9107 (no tiling) on 192.168.91.12:8166"
+    },
+    {
+      "file": "INI-Character-Remove_v01.json",
+      "server_id": "8166-13",
+      "notes": "Video INI Character Remove: load video 42, required clean plate image 11, save video 58 on 192.168.91.13:8166"
     },
     {
       "file": "Image_upscale_Creative_V01.json",

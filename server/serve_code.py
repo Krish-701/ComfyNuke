@@ -109,6 +109,42 @@ _WORKFLOW_NAME_PREFIXES = (
 )
 
 
+# A graph may move between these folders. Sync and GET follow the file name.
+_WORKFLOW_FOLDERS = (
+    "Workflows/Video",
+    "Workflows/Comp",
+    "Workflows/Images",
+    "Workflows",
+)
+
+
+def resolve_workflow_file(root: Path, rel: str) -> Optional[Path]:
+    """Return the workflow file, including after it moves to another Workflows folder."""
+    rel = (rel or "").replace("\\", "/").lstrip("/")
+    if not rel:
+        return None
+    root_r = root.resolve()
+    direct = (root_r / rel).resolve()
+    try:
+        direct.relative_to(root_r)
+    except ValueError:
+        return None
+    if direct.is_file():
+        return direct
+    name = Path(rel).name
+    if not name.lower().endswith(".json"):
+        return None
+    for folder in _WORKFLOW_FOLDERS:
+        alt = (root_r / folder / name).resolve()
+        try:
+            alt.relative_to(root_r)
+        except ValueError:
+            continue
+        if alt.is_file():
+            return alt
+    return None
+
+
 def _rel_is_allowed(rel_posix: str) -> bool:
     if rel_posix in SYNC_FILES or rel_posix in ALLOWED_PREFIXES:
         return True
@@ -139,8 +175,9 @@ SYNC_FILES = (
     "Workflows/Image_outpaint_v01.json",
     "Workflows/Image_Description_v01.json",
     "Workflows/video_minimax_h3_i2v.json",
-    "Workflows/Comp/DepthCrafter_Depth_V02.json",
-    "Workflows/Comp/LTX_2.5_Alpha_Mate_V02.json",
+    "Workflows/Video/DepthCrafter_Depth_V02.json",
+    "Workflows/Video/LTX_2.5_Alpha_Mate_V02.json",
+    "Workflows/Video/INI-Character-Remove_v01.json",
     "Workflows/Images/Image_upscale_Creative_V01.json",
     "Workflows/Images/Image_IMI_Upscale_V01.json",
     "studio_config.json",
@@ -177,7 +214,7 @@ def build_manifest(root: Path) -> Dict[str, Any]:
     files: List[Dict[str, Any]] = []
     fingerprint_parts: List[str] = []
     for rel in SYNC_FILES:
-        p = root / rel
+        p = resolve_workflow_file(root, rel) or (root / rel)
         entry: Dict[str, Any] = {"path": rel, "optional": rel == "studio_config.json"}
         if p.is_file():
             digest = _sha256_file(p)
@@ -244,6 +281,68 @@ def package_version(root: Path) -> str:
         _PKG_VERSION_CACHE["at"] = now
         _PKG_VERSION_CACHE["version"] = ver
     return ver
+
+
+# prompt_id -> package hash accepted on POST /prompt.
+# Cleared when this process restarts. An old Nuke poll is not in here, or
+# its hash no longer matches, so history tells that session the job stopped.
+_PROMPT_BUILDS: Dict[str, str] = {}
+_PROMPT_BUILD_LOCK = threading.Lock()
+_PROMPT_BUILD_MAX = 4000
+_RELOAD_SCRIPT_BODY = "Reload the script.\nPix-Edit was updated.\n"
+
+
+def remember_accepted_prompt(prompt_id: str, build: str) -> None:
+    pid = (prompt_id or "").strip()
+    got = (build or "").strip()
+    if not pid or not got:
+        return
+    with _PROMPT_BUILD_LOCK:
+        _PROMPT_BUILDS.pop(pid, None)
+        _PROMPT_BUILDS[pid] = got
+        while len(_PROMPT_BUILDS) > _PROMPT_BUILD_MAX:
+            _PROMPT_BUILDS.pop(next(iter(_PROMPT_BUILDS)))
+
+
+def history_is_current(prompt_id: str, request_build: str, package: str) -> bool:
+    """True when a Nuke history poll may still follow the real ComfyUI job."""
+    if not package:
+        return True
+    pid = (prompt_id or "").strip()
+    req = (request_build or "").strip()
+    with _PROMPT_BUILD_LOCK:
+        stored = _PROMPT_BUILDS.get(pid, "")
+    if stored:
+        return stored == package
+    # This process did not accept the job (hub was restarted, or the script
+    # changed before the id was stored). Only the package loaded right now
+    # may keep watching it.
+    return bool(req) and req == package
+
+
+def history_prompt_id(path: str) -> str:
+    parts = (path or "").strip("/").split("/")
+    if len(parts) == 2 and parts[0] == "history" and parts[1]:
+        return parts[1]
+    return ""
+
+
+def stale_job_history(prompt_id: str) -> bytes:
+    """Body an already-open Nuke understands as a finished, failed job."""
+    payload = {
+        prompt_id: {
+            "outputs": {},
+            "status": {
+                "status_str": "error",
+                "completed": False,
+                "messages": [
+                    "Reload the script.",
+                    "Pix-Edit was updated.",
+                ],
+            },
+        }
+    }
+    return json.dumps(payload).encode("utf-8")
 
 
 class ComfyNukeHandler(SimpleHTTPRequestHandler):
@@ -415,14 +514,10 @@ class ComfyNukeHandler(SimpleHTTPRequestHandler):
         if not _rel_is_allowed(rel_posix):
             return str(root / ".forbidden")
 
-        # Artists on an older menu still request /Edit_Image_v08.json.
-        # Serve the same file from Workflows/ when the root copy is gone.
-        if not candidate.is_file() and "/" not in rel and rel.lower().endswith(".json"):
-            alt = (root / "Workflows" / candidate.name).resolve()
-            try:
-                alt.relative_to(root)
-            except ValueError:
-                alt = None
+        # Older menus still request a root JSON or Workflows/Comp/<name>.json
+        # after the graph has moved. Serve the file from whichever folder has it.
+        if not candidate.is_file() and rel.lower().endswith(".json"):
+            alt = resolve_workflow_file(root, rel_posix)
             if alt is not None and alt.is_file():
                 return str(alt)
 
@@ -1355,6 +1450,13 @@ class ComfyNukeHandler(SimpleHTTPRequestHandler):
             return True
         return bool(got) and got == want
 
+    def _nuke_history_poll(self) -> bool:
+        """History reads from Pix-Edit. The ComfyUI page uses a browser."""
+        ua = self.headers.get("User-Agent") or ""
+        if "Python-urllib" in ua or "ComfyNuke" in ua:
+            return True
+        return bool((self.headers.get("X-ComfyNuke-Build") or "").strip())
+
     def _queue_server_known(self, server_id: str) -> bool:
         sid = (server_id or "main").strip() or "main"
         if sid == "main":
@@ -1447,13 +1549,12 @@ class ComfyNukeHandler(SimpleHTTPRequestHandler):
 
         if method == "POST" and path.rstrip("/") == "/prompt":
             if not self._script_build_ok():
+                # 400, not 409. A loaded Pix-Edit treats 409 as "still waiting
+                # on the line" and keeps the old job on screen.
                 self._send_bytes(
-                    (
-                        "Reload the script.\n"
-                        "Pix-Edit was updated.\n"
-                    ).encode("utf-8"),
+                    _RELOAD_SCRIPT_BODY.encode("utf-8"),
                     "text/plain; charset=utf-8",
-                    status=409,
+                    status=400,
                 )
                 return
             stamped = self._enforce_project_code(body, ident)
@@ -1472,6 +1573,21 @@ class ComfyNukeHandler(SimpleHTTPRequestHandler):
                             "server_id": sid,
                         },
                         status=409,
+                    )
+                    return
+
+        if method == "GET":
+            hist_id = history_prompt_id(path)
+            if hist_id and self._nuke_history_poll():
+                package = package_version(self._repo_root())
+                req_build = (self.headers.get("X-ComfyNuke-Build") or "").strip()
+                if package and not history_is_current(hist_id, req_build, package):
+                    body = stale_job_history(hist_id)
+                    sys.stderr.write(
+                        "[code-server] stopped stale Pix-Edit poll %s\n" % hist_id
+                    )
+                    self._send_bytes(
+                        body, "application/json; charset=utf-8", status=200
                     )
                     return
 
@@ -1497,6 +1613,19 @@ class ComfyNukeHandler(SimpleHTTPRequestHandler):
                     body_out=data,
                     ident=ident,
                 )
+                if (
+                    method == "POST"
+                    and path.rstrip("/") == "/prompt"
+                    and int(status or 0) == 200
+                ):
+                    try:
+                        meta = json.loads(data.decode("utf-8"))
+                        remember_accepted_prompt(
+                            str(meta.get("prompt_id") or ""),
+                            (self.headers.get("X-ComfyNuke-Build") or "").strip(),
+                        )
+                    except Exception:
+                        pass
                 self.send_response(status)
                 self.send_header("Content-Type", ctype)
                 self.send_header("Content-Length", str(len(data)))

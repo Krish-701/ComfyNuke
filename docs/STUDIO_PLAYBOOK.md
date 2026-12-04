@@ -1,6 +1,6 @@
 # ComfyNuke studio playbook — hub `192.168.91.11`
 
-**Product handoff for agents is [../PLAYBOOK.md](../PLAYBOOK.md) (2026-10-20).** Use that file for menus, node IDs, Comp workflows, project codes, and how to add a workflow. This file is the older start/stop and GPU note. Its menu table still says Hi-res v03 and does not list Outpaint or Comp. The live code server is a manual `nohup` of `serve_code.py`, not the systemd unit (that unit is inactive).
+**Product handoff for agents is [../PLAYBOOK.md](../PLAYBOOK.md) (2026-12-04).** Use that file for menus, node IDs, Comp workflows, project codes, and how to add a workflow. This file is the older start/stop and GPU note. Its menu table still says Hi-res v03 and does not list Outpaint or Comp. The live code server is a manual `nohup` of `serve_code.py`, not the systemd unit (that unit is inactive).
 
 Hub facts were first verified **2026-08-20**; this file was aligned again **2026-09-04**. If reality disagrees, re-check the live commands in §8 before changing routing, node IDs, or start scripts.
 
